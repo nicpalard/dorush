@@ -1,0 +1,164 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html, body, #root {
+    height: 100%;
+  }
+
+  body {
+    background-color: theme('colors.ink.950');
+    background-image:
+      radial-gradient(ellipse 90% 55% at 50% -10%, rgba(43, 227, 184, 0.12), transparent 60%),
+      radial-gradient(ellipse 80% 60% at 80% 20%, rgba(209, 71, 217, 0.10), transparent 60%),
+      radial-gradient(ellipse 80% 60% at 20% 80%, rgba(122, 101, 192, 0.12), transparent 60%),
+      repeating-linear-gradient(135deg, rgba(255,255,255,0.015) 0 2px, transparent 2px 16px);
+    color: #ffffff;
+  }
+
+  ::selection {
+    background: theme('colors.gold.400');
+    color: theme('colors.ink.950');
+  }
+
+  /* Retire les spinners Chrome/Safari et Firefox sur tous les input[type=number].
+     On garde la validation sémantique sans subir les flèches système moches. */
+  input[type='number']::-webkit-outer-spin-button,
+  input[type='number']::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  input[type='number'] {
+    -moz-appearance: textfield;
+    appearance: textfield;
+  }
+
+  /* Scrollbar néon */
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: theme('colors.ink.900');
+  }
+  ::-webkit-scrollbar-thumb {
+    background: linear-gradient(180deg, theme('colors.gold.500'), theme('colors.arcane.600'));
+    border-radius: 6px;
+    border: 1px solid theme('colors.ink.950');
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: linear-gradient(180deg, theme('colors.gold.400'), theme('colors.blood.500'));
+  }
+}
+
+@layer components {
+  /* Titre principal — blanc bold uppercase, vibe event officiel */
+  .heading-dofus {
+    @apply font-display font-black uppercase tracking-[0.06em] text-white;
+    text-shadow: 0 2px 0 rgba(0,0,0,0.4), 0 0 24px rgba(43,227,184,0.15);
+  }
+
+  /* Titre doré pour les récompenses (NIVEAU 50 ET +) */
+  .heading-amber {
+    @apply font-display font-black uppercase tracking-wider text-amber-400;
+    text-shadow: 0 2px 0 rgba(0,0,0,0.5);
+  }
+
+  /* Panel façon carte SpeedRush — violet saturé, rounded-2xl */
+  .panel-parchment {
+    @apply relative rounded-2xl border border-arcane-500/30 bg-ink-700/70 backdrop-blur-sm;
+    box-shadow:
+      0 10px 30px -10px rgba(0, 0, 0, 0.55),
+      inset 0 0 0 1px rgba(122, 101, 192, 0.15);
+  }
+
+  /* Panel mis en avant (niveau 200 / reward top tier) */
+  .panel-featured {
+    @apply relative rounded-2xl bg-gradient-to-b from-ink-500 to-ink-700 border-2 border-amber-400;
+    box-shadow:
+      0 10px 30px -10px rgba(0, 0, 0, 0.6),
+      0 0 0 1px rgba(245, 197, 66, 0.35) inset,
+      0 0 28px rgba(245, 197, 66, 0.25);
+  }
+
+  /* Hero card — magenta-purple saturé façon "CASHPRIZE" */
+  .panel-hero {
+    @apply relative rounded-2xl overflow-hidden text-white;
+    background-image:
+      linear-gradient(135deg, #9332b7 0%, #b24ed8 45%, #7a2598 100%),
+      repeating-linear-gradient(135deg, rgba(255,255,255,0.05) 0 2px, transparent 2px 14px);
+    background-blend-mode: overlay;
+    box-shadow:
+      0 16px 40px -12px rgba(0,0,0,0.55),
+      inset 0 0 0 1px rgba(255,255,255,0.1),
+      0 0 40px rgba(209, 71, 217, 0.25);
+  }
+
+  /* Utilité : rayures diagonales subtiles sur background de section */
+  .bg-diag {
+    background-image: repeating-linear-gradient(135deg, rgba(255,255,255,0.03) 0 2px, transparent 2px 14px);
+  }
+
+  /* Bouton principal — mint filled, texte sombre, glow */
+  .btn-gold {
+    @apply relative inline-flex items-center gap-2 px-5 py-2.5 font-display font-bold uppercase tracking-wider text-sm text-ink-950
+           rounded-full
+           bg-gradient-to-b from-gold-300 via-gold-400 to-gold-500
+           transition-all duration-150
+           hover:brightness-110 hover:shadow-glow active:translate-y-[1px];
+    box-shadow: 0 0 0 1px rgba(0,0,0,0.2) inset, 0 4px 16px -4px rgba(43,227,184,0.5);
+  }
+
+  /* Bouton secondaire — outline violet */
+  .btn-ghost {
+    @apply inline-flex items-center gap-2 px-3.5 py-2 rounded-full border border-arcane-500/50 text-white/90
+           bg-ink-700/40 hover:bg-ink-600/60 hover:border-arcane-400 transition-all duration-150;
+  }
+
+  /* Chip pill — par défaut violet discret */
+  .chip {
+    @apply inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-arcane-500/40 bg-ink-700/60
+           text-[11px] font-mono uppercase tracking-wider text-arcane-300;
+  }
+
+  /* Lien de nav — underline mint sur état actif */
+  .nav-link {
+    @apply relative px-3 py-2 font-display text-sm font-bold uppercase tracking-[0.14em] text-white/70 transition-colors hover:text-white;
+  }
+  .nav-link.is-active {
+    @apply text-white;
+  }
+  .nav-link.is-active::after {
+    content: '';
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    bottom: 0;
+    height: 2px;
+    background: linear-gradient(90deg, transparent, theme('colors.gold.400'), transparent);
+    box-shadow: 0 0 12px theme('colors.gold.400');
+  }
+
+  /* Bande aurora boréale en haut de page */
+  .aurora-strip {
+    position: relative;
+    height: 3px;
+    background: linear-gradient(90deg, theme('colors.gold.400'), theme('colors.arcane.400'), theme('colors.blood.500'));
+    background-size: 200% 100%;
+    animation: aurora-shift 12s ease-in-out infinite;
+    box-shadow: 0 0 22px rgba(43,227,184,0.35), 0 0 28px rgba(209,71,217,0.25);
+  }
+
+  /* Grand bandeau aurora pour le hero */
+  .aurora-hero {
+    position: absolute;
+    inset: 0;
+    background:
+      radial-gradient(ellipse 60% 50% at 15% 10%, rgba(43,227,184,0.4), transparent 60%),
+      radial-gradient(ellipse 50% 40% at 50% -10%, rgba(76,196,240,0.3), transparent 60%),
+      radial-gradient(ellipse 60% 50% at 85% 10%, rgba(209,71,217,0.4), transparent 60%);
+    filter: blur(8px);
+    pointer-events: none;
+  }
+}

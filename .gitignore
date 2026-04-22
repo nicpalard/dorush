@@ -1,0 +1,14 @@
+node_modules
+dist
+dist-ssr
+*.local
+.env
+.env.*
+!.env.example
+.vite
+.DS_Store
+Thumbs.db
+
+# Data persistée localement (JSONs DofusDB synchronisés)
+data/
+
