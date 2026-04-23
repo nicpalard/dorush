@@ -3,7 +3,7 @@
 
 import { db, type Stuff } from '@/db/schema'
 import { clampBase, clampParcho, type CharaKey } from './stats'
-import { SLOTS, type StuffSlotId } from './slots'
+import { isTypeAllowedAtSlot, SLOTS, type StuffSlotId } from './slots'
 
 function uid() {
   return crypto.randomUUID()
@@ -67,7 +67,13 @@ export async function equipWholeSet(stuffId: string, setId: number): Promise<voi
 
   for (const item of items) {
     if (item.superTypeId == null) continue
-    const candidates = SLOTS.filter((s) => s.acceptedSuperTypeId === item.superTypeId)
+    // Candidats = slots acceptant ce superType, filtrés par la règle de position
+    // (ex: Prysmaradite → slot Dofus 1 uniquement).
+    const candidates = SLOTS.filter(
+      (s) =>
+        s.acceptedSuperTypeId === item.superTypeId &&
+        isTypeAllowedAtSlot(item.typeId, s.id),
+    )
     if (candidates.length === 0) continue
 
     // Déjà équipé sur l'un des slots compatibles → rien à faire
@@ -111,6 +117,18 @@ export async function equipItem(
   if (itemId == null) {
     delete nextSlots[slotId]
   } else {
+    // Garde-fou sur la règle de position : refuse silencieusement d'équiper un
+    // item dont le typeId a un override incompatible avec ce slot (ex: placer
+    // une Prysmaradite dans le slot Dofus 2). On log plutôt qu'on throw parce
+    // que l'UI doit déjà empêcher le cas en amont via le picker.
+    const item = await db.items.get(itemId)
+    if (item && !isTypeAllowedAtSlot(item.typeId, slotId)) {
+      console.warn(
+        `[equipItem] Item ${itemId} (typeId ${item.typeId}) refusé sur slot ${slotId} ` +
+          `— position non autorisée par TYPE_POSITION_OVERRIDE.`,
+      )
+      return
+    }
     nextSlots[slotId] = itemId
   }
   await updateStuff(id, { slots: nextSlots })
