@@ -57,8 +57,14 @@ export function accumulateEffects(
   if (!Array.isArray(effects)) return
   for (const raw of effects) {
     const ef = raw.effectId != null ? effectsById.get(raw.effectId) : undefined
+    // Les effets offensifs d'arme (category=2 : lignes de dégâts élémentaires
+    // et vols de stat sur hit) ne sont PAS des bonus permanents à cumuler
+    // dans les totaux de stuff. Ils vivent dans la section "Attaques" côté UI.
+    if (ef?.category === 2) continue
     const charId = raw.characteristic ?? ef?.characteristic
-    if (charId == null) continue
+    // char <= 0 → pas un stat (ex: char=-1 dans les anciennes formes plates
+    // d'effect ligne de dégâts qui aurait échappé au filtre category).
+    if (charId == null || charId <= 0) continue
     // On prend le MAX absolu du range d'effet (`from`/`to`). Convention DofusDB :
     // généralement `from` ≤ `to`, mais on passe par Math.max pour être robuste
     // aux cas où un seul des deux est renseigné (valeur fixe) ou si l'ordre est

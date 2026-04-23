@@ -315,8 +315,11 @@ export function enrichItem(item: Item, effectsById: Map<number, Effect>): ItemWi
   const statsByCharId: Record<number, number> = {}
   for (const e of rawEffects) {
     const ef = e.effectId != null ? effectsById.get(e.effectId) : undefined
+    // Filtre miroir d'`aggregate.ts::accumulateEffects` : les effets d'arme
+    // offensifs (category=2) ne sont pas des bonus de stat.
+    if (ef?.category === 2) continue
     const charId = e.characteristic ?? ef?.characteristic
-    if (charId == null) continue
+    if (charId == null || charId <= 0) continue
     const amount = Math.max(Math.abs(e.from ?? 0), Math.abs(e.to ?? 0))
     if (amount === 0) continue
     const sign = inferEffectSign(ef)

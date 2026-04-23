@@ -90,7 +90,60 @@ export interface MetaTextEffect extends BaseItemEffect {
   refValue: number
 }
 
-export type ItemEffect = StatEffect | PassiveSpellEffect | LinkedItemEffect | MetaTextEffect
+/** Label FR des éléments dofusesques. Sert au rendu des lignes d'attaque. */
+export const ELEMENT_ID_TO_LABEL: Record<number, string> = {
+  0: 'Neutre',
+  1: 'Terre',
+  2: 'Feu',
+  3: 'Eau',
+  4: 'Air',
+}
+
+/** Mapping elementId → clé de `ELEMENT_ICONS` pour l'affichage iconique. */
+export const ELEMENT_ID_TO_KEY: Record<number, 'neutre' | 'terre' | 'feu' | 'eau' | 'air'> = {
+  0: 'neutre',
+  1: 'terre',
+  2: 'feu',
+  3: 'eau',
+  4: 'air',
+}
+
+/**
+ * Ligne de dégâts d'une arme (e.g. "14 à 18 dommages Neutre"). Distincte des
+ * stats bonus : c'est l'attaque de base du coup d'arme, pas un boost passif.
+ * Identifiée par `effect.category === 2` + `effect.characteristic === 0`.
+ */
+export interface WeaponDamageEffect extends BaseItemEffect {
+  kind: 'weapon-damage'
+  elementId: number
+  elementLabel: string
+  minDamage: number
+  maxDamage: number
+  rendered: string
+}
+
+/**
+ * Effet offensif porté par le coup d'arme qui n'est PAS une ligne de dégâts
+ * élémentaire — typiquement vol de PA/PM ("-3 PA"), vol de vie, etc.
+ * Identifiée par `effect.category === 2` + `effect.characteristic > 0`.
+ */
+export interface WeaponHitEffect extends BaseItemEffect {
+  kind: 'weapon-hit-effect'
+  characteristicId?: number
+  characteristicName: string
+  minValue: number
+  maxValue: number
+  isPositive: boolean
+  rendered: string
+}
+
+export type ItemEffect =
+  | StatEffect
+  | PassiveSpellEffect
+  | LinkedItemEffect
+  | MetaTextEffect
+  | WeaponDamageEffect
+  | WeaponHitEffect
 
 // ---------- Compat : FormattedEffect = StatEffect ----------
 
@@ -294,6 +347,95 @@ function formatMetaTextEffect(
 }
 
 // ==========================================================================
+// RÉSOLUTION ARME (lignes de dégâts + vols sur hit)
+// ==========================================================================
+
+/**
+ * Ligne de dégâts élémentaire d'une arme (category=2, characteristic=0).
+ * L'élément est porté par `effect.elementId` (0=Neutre, 1=Terre, 2=Feu,
+ * 3=Eau, 4=Air). `diceNum/diceSide` = range de dégâts.
+ */
+function formatWeaponDamageEffect(
+  raw: RawItemEffect,
+  order: number,
+  effect: Effect,
+): WeaponDamageEffect {
+  const { from, to } = extractRange(raw)
+  const minDamage = Math.abs(from)
+  const maxDamage = Math.abs(to) || minDamage
+  const elementId = effect.raw != null
+    ? ((effect.raw as Record<string, unknown>).elementId as number | undefined) ?? -1
+    : -1
+  const elementLabel = ELEMENT_ID_TO_LABEL[elementId] ?? 'Inconnu'
+
+  // Préférer le template serveur ("#1 à #2 dommages Neutre") qui est déjà
+  // localisé. Fallback manuel si absent.
+  const rendered = effect.description
+    ? renderEffectTemplate(effect.description, minDamage, maxDamage)
+    : minDamage === maxDamage
+      ? `${minDamage} dommages ${elementLabel}`
+      : `${minDamage} à ${maxDamage} dommages ${elementLabel}`
+
+  return {
+    kind: 'weapon-damage',
+    order,
+    effectId: raw.effectId,
+    elementId,
+    elementLabel,
+    minDamage,
+    maxDamage,
+    rendered,
+  }
+}
+
+/**
+ * Effet offensif non-dégâts de l'arme sur hit (category=2, characteristic>0).
+ * Typiquement vol de PA ("-3 PA"), vol de vie, etc. Rendu comme un stat mais
+ * classé à part pour que l'UI les affiche dans la section "Attaques" et pas
+ * dans les bonus de stats.
+ */
+function formatWeaponHitEffect(
+  raw: RawItemEffect,
+  order: number,
+  effect: Effect,
+  characteristicsById: Map<number, Characteristic>,
+): WeaponHitEffect {
+  const charId = raw.characteristic ?? effect.characteristic
+  const characteristicName =
+    (charId != null ? characteristicsById.get(charId)?.name : undefined) ??
+    effect.name ??
+    (charId != null ? `Caractéristique #${charId}` : 'Effet')
+
+  const sign = inferSign(effect)
+  const { from, to } = extractRange(raw)
+  const absFrom = Math.abs(from)
+  const absTo = Math.abs(to)
+  const minValue = absFrom * sign
+  const maxValue = (absTo || absFrom) * sign
+
+  const rendered = effect.description
+    ? (() => {
+        const base = renderEffectTemplate(effect.description, absFrom, absTo)
+        return templateHasLeadingSign(effect.description)
+          ? base
+          : `${sign > 0 ? '+' : '-'}${base}`
+      })()
+    : `${sign > 0 ? '+' : '-'}${absFrom}${absTo && absTo !== absFrom ? ` à ${sign > 0 ? '+' : '-'}${absTo}` : ''} ${characteristicName}`
+
+  return {
+    kind: 'weapon-hit-effect',
+    order,
+    effectId: raw.effectId,
+    characteristicId: charId,
+    characteristicName,
+    minValue,
+    maxValue,
+    isPositive: sign > 0,
+    rendered,
+  }
+}
+
+// ==========================================================================
 // API PUBLIQUE
 // ==========================================================================
 
@@ -342,6 +484,19 @@ export function resolveItemEffects(
     }
     if (metaKind === 'meta-text') {
       out.push(formatMetaTextEffect(raw, i, effect))
+      continue
+    }
+
+    // Détection arme : effet offensif porté par un coup d'arme.
+    //   category=2 + characteristic=0 → ligne de dégâts élémentaire
+    //   category=2 + characteristic>0 → vol de stat sur hit (PA, PM, …)
+    if (effect?.category === 2) {
+      const charFromEffect = effect.characteristic ?? 0
+      if (charFromEffect === 0) {
+        out.push(formatWeaponDamageEffect(raw, i, effect))
+      } else {
+        out.push(formatWeaponHitEffect(raw, i, effect, refs.characteristicsById))
+      }
       continue
     }
 

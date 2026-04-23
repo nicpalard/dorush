@@ -4,13 +4,16 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '@/db/schema'
 import { useItem, useItemType, useMonsters } from '@/features/resolvers/hooks'
 import {
+  ELEMENT_ID_TO_KEY,
   extractLinkedItemIds,
   extractPassiveSpellIds,
   resolveItemEffects,
   type ItemEffect,
   type RawItemEffect,
 } from '@/features/items/effects'
+import { parseWeaponZone, zoneLabel } from '@/features/items/weaponZone'
 import { getCharacteristicIcon } from '@/assets/icons/characteristics'
+import { getElementIcon } from '@/assets/icons/elements'
 import { CriterionLine } from '@/components/debug/CriterionLine'
 
 export function ItemDetailPage() {
@@ -131,7 +134,17 @@ export function ItemDetailPage() {
   const statEffects = resolved.filter(
     (e): e is Extract<ItemEffect, { kind: 'stat' }> => e.kind === 'stat',
   )
-  const specialEffects = resolved.filter((e) => e.kind !== 'stat')
+  const weaponDamageEffects = resolved.filter(
+    (e): e is Extract<ItemEffect, { kind: 'weapon-damage' }> => e.kind === 'weapon-damage',
+  )
+  const weaponHitEffects = resolved.filter(
+    (e): e is Extract<ItemEffect, { kind: 'weapon-hit-effect' }> => e.kind === 'weapon-hit-effect',
+  )
+  // "Effets spéciaux" = tout ce qui n'est ni stat ni attaque d'arme
+  const specialEffects = resolved.filter(
+    (e) =>
+      e.kind !== 'stat' && e.kind !== 'weapon-damage' && e.kind !== 'weapon-hit-effect',
+  )
   const positives = statEffects
     .filter((e) => e.isPositive)
     .sort((a, b) => b.numericValue - a.numericValue)
@@ -142,7 +155,10 @@ export function ItemDetailPage() {
 
   const referentialsReady = effects && effects.length > 0 && characteristics && characteristics.length > 0
 
-  // Champs d'arme
+  // Champs d'arme : un item "arme" au sens DofusDB = className === 'WeaponData'
+  // ou a un apCost non-nul. On prend le superset (apCost > 0) parce que les
+  // outils (pelle, pioche, faux) ont aussi apCost et doivent être traités
+  // comme armes pour le rendu zone + lignes d'attaque.
   const weaponStats = {
     apCost: raw.apCost as number | undefined,
     minRange: raw.minRange as number | undefined,
@@ -150,8 +166,16 @@ export function ItemDetailPage() {
     criticalHitProbability: raw.criticalHitProbability as number | undefined,
     criticalHitBonus: raw.criticalHitBonus as number | undefined,
     maxCastPerTurn: raw.maxCastPerTurn as number | undefined,
+    castInLine: raw.castInLine as boolean | undefined,
+    castInDiagonal: raw.castInDiagonal as boolean | undefined,
+    castTestLos: raw.castTestLos as boolean | undefined,
   }
   const isWeapon = weaponStats.apCost != null && weaponStats.apCost > 0
+  // Zone d'effet : vient de `raw.type.rawZone` (populé par DofusDB dans la
+  // jointure serveur). Format DSL ex. "X1,0,10,1" pour marteau, "P" pour épée.
+  const rawType = raw.type as Record<string, unknown> | undefined
+  const parsedZone = parseWeaponZone(rawType?.rawZone as string | undefined)
+  const zoneText = zoneLabel(parsedZone)
 
   return (
     <div className="space-y-6">
@@ -197,24 +221,109 @@ export function ItemDetailPage() {
       </header>
 
       {isWeapon && (
-        <section className="panel-parchment p-6">
-          <h2 className="font-display uppercase tracking-wider text-gold-100 mb-4">Arme</h2>
-          <div className="grid gap-3 grid-cols-2 md:grid-cols-3 lg:grid-cols-6">
-            <WeaponStat label="PA" value={weaponStats.apCost} />
-            <WeaponStat
-              label="Portée"
-              value={
-                weaponStats.minRange != null && weaponStats.range != null
-                  ? weaponStats.minRange === weaponStats.range
-                    ? String(weaponStats.minRange)
-                    : `${weaponStats.minRange}-${weaponStats.range}`
-                  : undefined
-              }
-            />
-            <WeaponStat label="CC" value={weaponStats.criticalHitProbability && `1/${weaponStats.criticalHitProbability}`} />
-            <WeaponStat label="Bonus CC" value={weaponStats.criticalHitBonus} />
-            <WeaponStat label="Max/tour" value={weaponStats.maxCastPerTurn} />
+        <section className="panel-parchment p-6 space-y-5">
+          <div>
+            <h2 className="font-display uppercase tracking-wider text-gold-100 mb-4">Arme</h2>
+            <div className="grid gap-3 grid-cols-2 md:grid-cols-3 lg:grid-cols-6">
+              <WeaponStat label="PA" value={weaponStats.apCost} />
+              <WeaponStat
+                label="Portée"
+                value={
+                  weaponStats.minRange != null && weaponStats.range != null
+                    ? weaponStats.minRange === weaponStats.range
+                      ? String(weaponStats.minRange)
+                      : `${weaponStats.minRange}-${weaponStats.range}`
+                    : undefined
+                }
+              />
+              <WeaponStat label="Zone" value={zoneText} />
+              <WeaponStat
+                label="CC"
+                value={
+                  weaponStats.criticalHitProbability &&
+                  `1/${weaponStats.criticalHitProbability}`
+                }
+              />
+              <WeaponStat label="Bonus CC" value={weaponStats.criticalHitBonus} />
+              <WeaponStat label="Max/tour" value={weaponStats.maxCastPerTurn} />
+            </div>
+            {/* Flags de cast exotiques (ligne, diagonale) — seulement si
+                activés, pour ne pas polluer les weapons standards. */}
+            {(weaponStats.castInLine || weaponStats.castInDiagonal) && (
+              <div className="mt-3 flex gap-2 flex-wrap">
+                {weaponStats.castInLine && (
+                  <span className="chip border-arcane-500/40 text-arcane-300">
+                    Ligne uniquement
+                  </span>
+                )}
+                {weaponStats.castInDiagonal && (
+                  <span className="chip border-arcane-500/40 text-arcane-300">
+                    Diagonale uniquement
+                  </span>
+                )}
+              </div>
+            )}
           </div>
+
+          {/* Attaques de base — lignes de dégâts élémentaires + éventuels vols
+              de stats sur hit (PA, PM, vol de vie, etc.). Rendu sous la fiche
+              d'arme parce que c'est LA donnée clé d'une arme. */}
+          {(weaponDamageEffects.length > 0 || weaponHitEffects.length > 0) && (
+            <div>
+              <h3 className="font-display uppercase tracking-wider text-blood-300 text-sm mb-2">
+                Attaques
+              </h3>
+              <ul className="space-y-1.5">
+                {weaponDamageEffects.map((e, i) => {
+                  const elKey =
+                    e.elementId >= 0 ? ELEMENT_ID_TO_KEY[e.elementId] : undefined
+                  const icon = elKey ? getElementIcon(elKey) : undefined
+                  return (
+                    <li
+                      key={`dmg-${i}`}
+                      className="flex items-center gap-3 rounded-sm border border-blood-500/40 bg-blood-900/20 px-3 py-2"
+                    >
+                      {icon ? (
+                        <img
+                          src={icon}
+                          alt={e.elementLabel}
+                          className="h-6 w-6 object-contain shrink-0"
+                        />
+                      ) : (
+                        <div className="h-6 w-6 rounded-sm bg-blood-900/40 border border-blood-500/40 shrink-0" />
+                      )}
+                      <span className="flex-1 text-sm font-semibold text-blood-100">
+                        {e.rendered}
+                      </span>
+                    </li>
+                  )
+                })}
+                {weaponHitEffects.map((e, i) => (
+                  <li
+                    key={`hit-${i}`}
+                    className="flex items-center gap-3 rounded-sm border border-arcane-500/40 bg-ink-800/40 px-3 py-2"
+                  >
+                    {getCharacteristicIcon(e.characteristicId) ? (
+                      <img
+                        src={getCharacteristicIcon(e.characteristicId)}
+                        alt=""
+                        className="h-5 w-5 object-contain shrink-0"
+                      />
+                    ) : (
+                      <div className="h-5 w-5 rounded-sm bg-ink-900/40 border border-arcane-500/30 shrink-0" />
+                    )}
+                    <span
+                      className={`flex-1 text-sm ${
+                        e.isPositive ? 'text-moss-300' : 'text-blood-400 font-bold'
+                      }`}
+                    >
+                      {e.rendered}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </section>
       )}
 

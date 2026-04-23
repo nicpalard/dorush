@@ -3,13 +3,16 @@ import { createPortal } from 'react-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, type Item } from '@/db/schema'
 import {
+  ELEMENT_ID_TO_KEY,
   extractLinkedItemIds,
   extractPassiveSpellIds,
   resolveItemEffects,
   type ItemEffect,
   type RawItemEffect,
 } from '@/features/items/effects'
+import { parseWeaponZone, zoneLabel } from '@/features/items/weaponZone'
 import { getCharacteristicIcon } from '@/assets/icons/characteristics'
+import { getElementIcon } from '@/assets/icons/elements'
 import { useReadableCriterion } from '@/features/criterions/useReadableCriterion'
 import { ReadableCriterion } from '@/components/debug/ReadableCriterion'
 
@@ -82,11 +85,34 @@ export function ItemTooltip({ item }: { item: Item }) {
     [rawEffects, effectsById, charsById, spellsById, linkedItemsById],
   )
 
-  // Séparation stats (liste principale) vs. passifs / refs (bloc distinct).
+  // Séparation par kind pour le rendu.
   const statEffects = resolved.filter((e) => e.kind === 'stat') as Array<
     Extract<ItemEffect, { kind: 'stat' }>
   >
-  const specialEffects = resolved.filter((e) => e.kind !== 'stat')
+  const weaponDamageEffects = resolved.filter(
+    (e): e is Extract<ItemEffect, { kind: 'weapon-damage' }> => e.kind === 'weapon-damage',
+  )
+  const weaponHitEffects = resolved.filter(
+    (e): e is Extract<ItemEffect, { kind: 'weapon-hit-effect' }> => e.kind === 'weapon-hit-effect',
+  )
+  const specialEffects = resolved.filter(
+    (e) => e.kind !== 'stat' && e.kind !== 'weapon-damage' && e.kind !== 'weapon-hit-effect',
+  )
+
+  // Pour une arme : bloc "Attaque" en tête (PA + portée + zone + dégâts).
+  const apCost = raw.apCost as number | undefined
+  const minRange = raw.minRange as number | undefined
+  const maxRange = raw.range as number | undefined
+  const isWeapon = apCost != null && apCost > 0
+  const rawType = raw.type as Record<string, unknown> | undefined
+  const parsedZone = parseWeaponZone(rawType?.rawZone as string | undefined)
+  const zoneText = zoneLabel(parsedZone)
+  const rangeText =
+    minRange != null && maxRange != null
+      ? minRange === maxRange
+        ? String(minRange)
+        : `${minRange}-${maxRange}`
+      : undefined
 
   return (
     <div className="w-[320px] rounded-sm border border-arcane-500/40 bg-ink-900/95 backdrop-blur-sm shadow-xl p-4 text-sm">
@@ -106,6 +132,64 @@ export function ItemTooltip({ item }: { item: Item }) {
           </div>
         )}
       </div>
+
+      {/* Bloc "Attaque" pour les armes : ligne de stats techniques (PA /
+          portée / zone) + dégâts élémentaires. Placé en premier parce que
+          c'est l'identité d'une arme — les bonus viennent après. */}
+      {isWeapon && (
+        <div className="mt-3 rounded-sm border border-blood-500/30 bg-blood-900/15 px-3 py-2 space-y-1.5">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono uppercase tracking-wider text-blood-200">
+            {apCost != null && <span>{apCost} PA</span>}
+            {rangeText && <span>Portée {rangeText}</span>}
+            <span>{zoneText}</span>
+          </div>
+          {weaponDamageEffects.length > 0 && (
+            <ul className="space-y-0.5">
+              {weaponDamageEffects.map((e, i) => {
+                const elKey =
+                  e.elementId >= 0 ? ELEMENT_ID_TO_KEY[e.elementId] : undefined
+                const icon = elKey ? getElementIcon(elKey) : undefined
+                return (
+                  <li
+                    key={`d-${i}`}
+                    className="flex items-center gap-2 text-[13px] font-semibold text-blood-100"
+                  >
+                    {icon ? (
+                      <img src={icon} alt="" className="h-4 w-4 shrink-0 object-contain" />
+                    ) : (
+                      <span className="h-4 w-4 shrink-0 rounded-sm bg-blood-900/40 border border-blood-500/30" />
+                    )}
+                    <span>{e.rendered}</span>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+          {weaponHitEffects.length > 0 && (
+            <ul className="space-y-0.5">
+              {weaponHitEffects.map((e, i) => (
+                <li
+                  key={`h-${i}`}
+                  className={`flex items-center gap-2 text-[12px] ${
+                    e.isPositive ? 'text-moss-300' : 'text-blood-400 font-semibold'
+                  }`}
+                >
+                  {getCharacteristicIcon(e.characteristicId) ? (
+                    <img
+                      src={getCharacteristicIcon(e.characteristicId)}
+                      alt=""
+                      className="h-4 w-4 shrink-0 object-contain"
+                    />
+                  ) : (
+                    <span className="h-4 w-4 shrink-0 rounded-sm bg-ink-800 border border-arcane-500/30" />
+                  )}
+                  <span>{e.rendered}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
 
       {/* Effets — PA/PM/Invocations/Portée mis en avant, ce sont les stats
           rares qui font le stuff et qu'on ne veut pas rater d'un coup d'œil. */}
