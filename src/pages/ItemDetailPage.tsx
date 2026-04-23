@@ -3,7 +3,13 @@ import { Link, useParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '@/db/schema'
 import { useItem, useItemType, useMonsters } from '@/features/resolvers/hooks'
-import { formatItemEffects, type RawItemEffect } from '@/features/items/effects'
+import {
+  extractLinkedItemIds,
+  extractPassiveSpellIds,
+  resolveItemEffects,
+  type ItemEffect,
+  type RawItemEffect,
+} from '@/features/items/effects'
 import { getCharacteristicIcon } from '@/assets/icons/characteristics'
 import { CriterionLine } from '@/components/debug/CriterionLine'
 
@@ -34,6 +40,45 @@ export function ItemDetailPage() {
     [characteristics],
   )
 
+  // Source d'effets préférée : possibleEffects (inclut passifs/refs), fallback effects
+  const rawEffectsForItem = useMemo<RawItemEffect[]>(() => {
+    if (!item) return []
+    const r = item.raw as Record<string, unknown>
+    return (
+      (r.possibleEffects as RawItemEffect[] | undefined) ??
+      (r.effects as RawItemEffect[] | undefined) ??
+      []
+    )
+  }, [item])
+
+  // Précharge des refs (sorts passifs + items liés) nécessaires au rendu.
+  const passiveSpellIds = useMemo(
+    () => extractPassiveSpellIds(rawEffectsForItem),
+    [rawEffectsForItem],
+  )
+  const linkedItemIds = useMemo(
+    () => extractLinkedItemIds(rawEffectsForItem),
+    [rawEffectsForItem],
+  )
+  const passiveSpells = useLiveQuery(
+    () => (passiveSpellIds.length ? db.spells.where('id').anyOf(passiveSpellIds).toArray() : []),
+    [passiveSpellIds.join(',')],
+    [],
+  )
+  const linkedItems = useLiveQuery(
+    () => (linkedItemIds.length ? db.items.where('id').anyOf(linkedItemIds).toArray() : []),
+    [linkedItemIds.join(',')],
+    [],
+  )
+  const spellsById = useMemo(
+    () => new Map((passiveSpells ?? []).map((s) => [s.id, s])),
+    [passiveSpells],
+  )
+  const linkedItemsById = useMemo(
+    () => new Map((linkedItems ?? []).map((i) => [i.id, i])),
+    [linkedItems],
+  )
+
   const [showRaw, setShowRaw] = useState(false)
 
   if (!Number.isFinite(itemId)) return <p className="text-gold-200">ID invalide.</p>
@@ -48,7 +93,7 @@ export function ItemDetailPage() {
   }
 
   const raw = item.raw as Record<string, unknown>
-  const rawEffects = (raw.effects as RawItemEffect[] | undefined) ?? []
+  const rawEffects = rawEffectsForItem
 
   const coreCriterionFields: Array<{
     label: string
@@ -77,9 +122,23 @@ export function ItemDetailPage() {
     (f) => ((raw[f.key] as string | undefined) ?? '').trim() !== '',
   )
   const hasAnyCriterion = hasCore || hasCraft
-  const formatted = formatItemEffects(rawEffects, effectsById, characteristicsById)
-  const positives = formatted.filter((e) => e.isPositive).sort((a, b) => b.numericValue - a.numericValue)
-  const negatives = formatted.filter((e) => !e.isPositive).sort((a, b) => a.numericValue - b.numericValue)
+  const resolved: ItemEffect[] = resolveItemEffects(rawEffects, {
+    effectsById,
+    characteristicsById,
+    spellsById,
+    itemsById: linkedItemsById,
+  })
+  const statEffects = resolved.filter(
+    (e): e is Extract<ItemEffect, { kind: 'stat' }> => e.kind === 'stat',
+  )
+  const specialEffects = resolved.filter((e) => e.kind !== 'stat')
+  const positives = statEffects
+    .filter((e) => e.isPositive)
+    .sort((a, b) => b.numericValue - a.numericValue)
+  const negatives = statEffects
+    .filter((e) => !e.isPositive)
+    .sort((a, b) => a.numericValue - b.numericValue)
+  const formatted = statEffects
 
   const referentialsReady = effects && effects.length > 0 && characteristics && characteristics.length > 0
 
@@ -203,6 +262,24 @@ export function ItemDetailPage() {
         </section>
       ) : null}
 
+      {/* Effets spéciaux — passifs (sorts conférés par l'item), refs d'items,
+          textes méta. Section distincte parce qu'ils méritent plus d'espace
+          (description complète du sort) et qu'ils ne sont pas comparables aux
+          stats numériques. */}
+      {specialEffects.length > 0 && (
+        <section className="panel-parchment p-6">
+          <h2 className="font-display uppercase tracking-wider text-arcane-300 mb-4 flex items-center gap-2">
+            <span>✨</span>Effets spéciaux
+            <span className="text-arcane-300/60 text-sm">({specialEffects.length})</span>
+          </h2>
+          <ul className="space-y-3">
+            {specialEffects.map((e, i) => (
+              <SpecialEffectCard key={i} effect={e} />
+            ))}
+          </ul>
+        </section>
+      )}
+
       {hasAnyCriterion && (
         <section className="panel-parchment p-6">
           <h2 className="font-display uppercase tracking-wider text-white mb-4">
@@ -306,5 +383,77 @@ function WeaponStat({
       <div className="text-[10px] font-mono uppercase tracking-wider text-gold-300/70">{label}</div>
       <div className="mt-0.5 font-display text-lg text-gold-100">{value ?? '—'}</div>
     </div>
+  )
+}
+
+/**
+ * Carte d'effet spécial pour la page détail. Plus riche que la version tooltip :
+ *   - icône + nom du sort (link vers `/spells/<id>` pour les passifs)
+ *   - description complète
+ *   - link vers l'item lié pour les refs (clés de donjon, compat)
+ *
+ * Fallback discret si la réf n'est pas résolue (sort absent de la base).
+ */
+function SpecialEffectCard({ effect }: { effect: ItemEffect }) {
+  if (effect.kind === 'passive-spell') {
+    return (
+      <li className="flex items-start gap-3 rounded-sm border border-arcane-500/40 bg-ink-800/40 p-3">
+        {effect.spellImg ? (
+          <img
+            src={effect.spellImg}
+            alt=""
+            className="h-10 w-10 shrink-0 object-contain rounded-sm border border-arcane-500/40 bg-ink-900/60"
+          />
+        ) : (
+          <div className="h-10 w-10 shrink-0 rounded-sm border border-arcane-500/30 bg-ink-900/60 flex items-center justify-center text-arcane-300">
+            ✨
+          </div>
+        )}
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2 flex-wrap">
+            <Link
+              to={`/spells/${effect.spellId}`}
+              className="font-display text-arcane-200 hover:text-arcane-100"
+            >
+              {effect.spellName ?? `Sort #${effect.spellId}`}
+            </Link>
+            <span className="chip border-arcane-500/40 text-arcane-400 text-[10px]">Passif</span>
+          </div>
+          {effect.spellDescription ? (
+            <p className="mt-1 text-sm text-white/80 leading-snug">{effect.spellDescription}</p>
+          ) : (
+            <p className="mt-1 text-xs italic text-white/40">
+              Description du sort non trouvée. Synchronise l'endpoint{' '}
+              <span className="font-mono">spells</span> pour résoudre.
+            </p>
+          )}
+        </div>
+      </li>
+    )
+  }
+
+  if (effect.kind === 'linked-item') {
+    return (
+      <li className="flex items-center gap-3 rounded-sm border border-gold-800/40 bg-ink-800/40 p-3">
+        {effect.linkedItemImg ? (
+          <img src={effect.linkedItemImg} alt="" className="h-8 w-8 shrink-0 object-contain" />
+        ) : (
+          <div className="h-8 w-8 shrink-0 rounded-sm bg-ink-900/60 border border-gold-800/40" />
+        )}
+        <Link
+          to={`/items/${effect.linkedItemId}`}
+          className="text-sm text-gold-200 hover:text-gold-100"
+        >
+          {effect.linkedItemName ?? `Item #${effect.linkedItemId}`}
+        </Link>
+      </li>
+    )
+  }
+
+  // meta-text
+  return (
+    <li className="rounded-sm border border-arcane-500/20 bg-ink-800/30 px-3 py-2 text-sm text-white/75 italic">
+      {effect.kind === 'meta-text' ? effect.rendered : ''}
+    </li>
   )
 }

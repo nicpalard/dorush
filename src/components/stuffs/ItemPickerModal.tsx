@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '@/db/schema'
-import { type StuffSlotDef } from '@/features/stuffs/slots'
+import { isTypeAllowedAtSlot, type StuffSlotDef } from '@/features/stuffs/slots'
 import { ItemHoverCard } from '@/components/items/ItemTooltip'
 import { useItemsFilter } from '@/features/items/useItemsFilter'
 import type {
@@ -167,6 +167,15 @@ export function ItemPickerModal({
 
   const result = useItemsFilter(spec)
 
+  // Post-filtrage des items dont le `typeId` est restreint à d'autres slots
+  // (ex: Prysmaradite → slot Dofus 1 uniquement, cf. TYPE_POSITION_OVERRIDE).
+  // `filterSpec` raisonne en `superTypeId` uniquement — cette contrainte plus
+  // fine se joue ici pour ne pas polluer la couche filtre pure.
+  const visibleItems = useMemo(() => {
+    if (!slot) return result.items
+    return result.items.filter((it) => isTypeAllowedAtSlot(it.typeId, slot.id))
+  }, [result.items, slot])
+
   if (!slot) return null
 
   const truncated = result.total > MAX_RESULTS
@@ -321,13 +330,13 @@ export function ItemPickerModal({
 
         {/* Liste */}
         <div className="overflow-auto flex-1">
-          {result.items.length === 0 ? (
+          {visibleItems.length === 0 ? (
             <div className="p-10 text-center text-white/50 font-mono text-sm">
               Aucun item trouvé avec ces critères.
             </div>
           ) : (
             <ul className="divide-y divide-arcane-500/10">
-              {result.items.map((item) => (
+              {visibleItems.map((item) => (
                 <ItemRow
                   key={item.id}
                   item={item}

@@ -94,3 +94,59 @@ export const SLOT_POSITION: Record<StuffSlotId, number> = {
   dofus6: 14,
   shield: 15,
 }
+
+/**
+ * Override par `typeId` des positions autorisées d'un item, quand la règle
+ * côté client Dofus est plus restrictive que `superType.positions`.
+ *
+ * Pourquoi : DofusDB n'expose qu'une UNION de positions au niveau `superType`.
+ * Ex: le superType 13 ("Dofus / Trophée / Prysmaradite") dit `[9..14]` — en
+ * réalité, une Prysmaradite ne peut occuper QUE le premier slot Dofus.
+ * Cette contrainte est hardcodée dans le client Dofus et pas exposée par l'API.
+ *
+ * Ajouter un mapping ici = restreindre `allowedPositionsForType(typeId)`.
+ * Les typeIds absents de la map héritent simplement de `superType.positions`.
+ */
+const TYPE_POSITION_OVERRIDE: Record<number, readonly number[]> = {
+  // Prysmaradite : slot Dofus 1 uniquement (position 9)
+  217: [9],
+  // TODO : Trophée / Dofus classiques si on veut les distinguer plus finement.
+  //   Actuellement on laisse les 6 slots accessibles — à confirmer in-game.
+}
+
+/**
+ * Retourne les positions autorisées pour un item étant donné son `typeId` et
+ * les `superTypePositions` lues depuis DofusDB. Si un override spécifique
+ * existe pour le `typeId`, il gagne. Sinon retombe sur les positions du
+ * superType. Jamais `undefined` : renvoie `[]` si tout est vide.
+ */
+export function allowedPositionsForType(
+  typeId: number | undefined,
+  superTypePositions: readonly number[] | undefined,
+): readonly number[] {
+  if (typeId != null && TYPE_POSITION_OVERRIDE[typeId]) {
+    return TYPE_POSITION_OVERRIDE[typeId]
+  }
+  return superTypePositions ?? []
+}
+
+/** Expose le mapping brut pour tests / tooling. */
+export const TYPE_POSITION_OVERRIDES_FOR_TEST = TYPE_POSITION_OVERRIDE
+
+/**
+ * Retourne `true` si un item de ce `typeId` peut être équipé sur le slot
+ * applicatif donné. Par défaut (typeId absent de l'override) → tous les slots
+ * du superType sont autorisés, donc on répond `true`. Si override → on compare
+ * la position applicative du slot aux positions autorisées.
+ *
+ * Utilisé par le picker pour masquer les Prysmaradites des slots Dofus 2-6.
+ */
+export function isTypeAllowedAtSlot(
+  typeId: number | undefined,
+  slotId: StuffSlotId,
+): boolean {
+  if (typeId == null) return true
+  const override = TYPE_POSITION_OVERRIDE[typeId]
+  if (!override) return true
+  return override.includes(SLOT_POSITION[slotId])
+}
