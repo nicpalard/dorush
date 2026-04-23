@@ -48,7 +48,7 @@ const EMPTY: AggregatedBonuses = {
   setCountsBySetId: {},
 }
 
-function accumulateEffects(
+export function accumulateEffects(
   target: Record<number, number>,
   effects: RawItemEffect[] | undefined,
   effectsById: Map<number, Effect>,

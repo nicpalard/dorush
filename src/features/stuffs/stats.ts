@@ -26,6 +26,7 @@ export const PARCHO_MAX = 100
 // dépasse le cap — ça évite d'over-investir dans une stat sans le savoir.
 export const PA_MAX = 12
 export const PM_MAX = 6
+export const PO_MAX = 6
 export const RES_PERCENT_MAX = 50
 
 // ---------- Baselines perso (Dofus) ----------
@@ -35,6 +36,19 @@ export const RES_PERCENT_MAX = 50
 //   - 0 PO (portée) — les items/sorts peuvent ajouter de la PO
 //   - 1 invocation — chaque perso peut invoquer 1 créature de base
 export const BASE_PA = 6
+
+/**
+ * PA de base selon le niveau du personnage.
+ *   - lvl 1-99   : 6 PA
+ *   - lvl 100+   : 7 PA (palier Dofus, gain automatique au lvl 100)
+ *
+ * À utiliser partout où le PA de base entre dans un calcul de total
+ * (StuffCard, StuffDetailPage, optimiseur, simulateur de dégâts).
+ */
+export function basePaAtLevel(level: number | undefined): number {
+  const lvl = typeof level === 'number' && Number.isFinite(level) ? level : 200
+  return lvl >= 100 ? 7 : BASE_PA
+}
 export const BASE_PM = 3
 export const BASE_HP = 50
 export const HP_PER_LEVEL = 5

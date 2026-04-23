@@ -13,7 +13,7 @@
 
 import type { SpellLevel, Stuff } from '@/db/schema'
 import {
-  BASE_PA,
+  basePaAtLevel,
   effectiveElementDmg,
   itemBonusFor,
   statTotal,
@@ -59,7 +59,7 @@ export function buildDamageContext(
   itemsBonus: StuffItemsBonus,
 ): DamageContext {
   const alterationOn = stuff.alterationEnabled !== false
-  const paPool = BASE_PA + itemBonusFor(itemsBonus, CHAR_PA) + (alterationOn ? 1 : 0)
+  const paPool = basePaAtLevel(stuff.targetLevel) + itemBonusFor(itemsBonus, CHAR_PA) + (alterationOn ? 1 : 0)
   const carac: Record<Element, number> = {
     fire:    statTotal(stuff.base, stuff.parcho, itemsBonus, ELEMENT_CARAC_KEY.fire),
     water:   statTotal(stuff.base, stuff.parcho, itemsBonus, ELEMENT_CARAC_KEY.water),

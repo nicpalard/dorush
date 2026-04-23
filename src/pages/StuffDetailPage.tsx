@@ -10,12 +10,13 @@ import { HeroHp, HeroMedallion } from '@/components/stuffs/StatMedallion'
 import { getCharacteristicIcon } from '@/assets/icons/characteristics'
 import {
   BASE_INVOCATIONS,
-  BASE_PA,
+  basePaAtLevel,
   BASE_PM,
   BASE_PO,
   CHAR_ID_OF,
   PA_MAX,
   PM_MAX,
+  PO_MAX,
   RES_PERCENT_MAX,
   effectiveElementDmg,
   PARCHO_MAX,
@@ -37,6 +38,7 @@ import { useCharIsPercent, useStuffBonuses, type ActiveSetBonus } from '@/featur
 import { evaluateCriterion } from '@/features/criterions/evaluate'
 import { useStuffRenderUrl } from '@/features/stuffs/lookRenderer'
 import { BreedPickerModal } from '@/components/routes/BreedPickerModal'
+import { AutoGenerateModal } from '@/components/stuffs/AutoGenerateModal'
 
 // IDs DofusDB des caractéristiques utilisées dans le panneau stuff.
 // Source : src/assets/icons/characteristics.ts (CHARACTERISTIC_ICONS).
@@ -113,6 +115,7 @@ export function StuffDetailPage() {
     [id],
   )
   const [pickerSlotId, setPickerSlotId] = useState<StuffSlotId | null>(null)
+  const [autoGenOpen, setAutoGenOpen] = useState(false)
   const bonuses = useStuffBonuses(stuff ?? undefined)
   const isPercent = useCharIsPercent()
   const pctSuffix = (charId: number) => (isPercent[charId] ? '%' : '')
@@ -150,7 +153,7 @@ export function StuffDetailPage() {
   const alterationOn = stuff.alterationEnabled !== false
   const altBonus = alterationOn ? 1 : 0
 
-  const paTotal = BASE_PA + itemBonusFor(itemsBonus, CHAR.pa) + altBonus
+  const paTotal = basePaAtLevel(effectiveLevel) + itemBonusFor(itemsBonus, CHAR.pa) + altBonus
   const pmTotal = BASE_PM + itemBonusFor(itemsBonus, CHAR.pm) + altBonus
   const rangeTotal = BASE_PO + itemBonusFor(itemsBonus, CHAR.portee) + altBonus
   const invocTotal = BASE_INVOCATIONS + itemBonusFor(itemsBonus, CHAR.invocations)
@@ -228,6 +231,13 @@ export function StuffDetailPage() {
           />
         </label>
         <button
+          className="btn-ghost text-sm hover:!border-arcane-400 hover:!text-arcane-100"
+          onClick={() => setAutoGenOpen(true)}
+          title="Auto-générer le meilleur stuff selon des critères"
+        >
+          ✨ Auto-générer
+        </button>
+        <button
           className="btn-ghost text-sm"
           onClick={async () => {
             const newId = await duplicateStuff(stuff.id)
@@ -265,6 +275,7 @@ export function StuffDetailPage() {
               <StatLine charId={CHAR.initiative}  label="Initiative"  value={itemBonusFor(itemsBonus, CHAR.initiative) + initBonus} />
               <StatLine charId={CHAR.prospection} label="Prospection" value={itemBonusFor(itemsBonus, CHAR.prospection) + prospecBonus} />
               <StatLine charId={CHAR.critique}    label="CC"          value={itemBonusFor(itemsBonus, CHAR.critique)} suffix={pctSuffix(CHAR.critique)} />
+              <StatLine charId={CHAR.puissance}   label="Puissance"   value={itemBonusFor(itemsBonus, CHAR.puissance)} />
               <StatLine charId={CHAR.invocations} label="Invocations" value={invocTotal} />
             </div>
           </StatPanel>
@@ -496,6 +507,10 @@ export function StuffDetailPage() {
           </StatPanel>
         </aside>
       </div>
+
+      {autoGenOpen && (
+        <AutoGenerateModal stuff={stuff} onClose={() => setAutoGenOpen(false)} />
+      )}
 
       <ItemPickerModal
         slot={pickerSlot}

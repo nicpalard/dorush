@@ -15,7 +15,7 @@ import { SLOT_POSITION, type StuffSlotId } from '@/features/stuffs/slots'
 import { useStuffBonuses } from '@/features/stuffs/aggregate'
 import {
   BASE_INVOCATIONS,
-  BASE_PA,
+  basePaAtLevel,
   BASE_PM,
   BASE_PO,
   PA_MAX,
@@ -116,7 +116,7 @@ export function StuffCard({
     effectiveLevel,
     statTotal(stuff.base, stuff.parcho, itemsBonus, 'vitality'),
   )
-  const paTotal = BASE_PA + itemBonusFor(itemsBonus, C.pa) + altBonus
+  const paTotal = basePaAtLevel(effectiveLevel) + itemBonusFor(itemsBonus, C.pa) + altBonus
   const pmTotal = BASE_PM + itemBonusFor(itemsBonus, C.pm) + altBonus
   const poTotal = BASE_PO + itemBonusFor(itemsBonus, C.portee) + altBonus
   const invocTotal = BASE_INVOCATIONS + itemBonusFor(itemsBonus, C.invocations)
