@@ -270,6 +270,25 @@ export async function addAction(
 }
 
 /**
+ * Insère une action à la position `index` (0 = avant la première). Index
+ * clampé sur [0, length] — au-delà = append.
+ */
+export async function addActionAt(
+  stepId: string,
+  action: StepActionInput,
+  index: number,
+): Promise<string> {
+  const step = await db.steps.get(stepId)
+  if (!step) throw new Error(`Step ${stepId} introuvable`)
+  const id = uid()
+  const next = { id, ...action } as StepAction
+  const i = Math.max(0, Math.min(index, step.actions.length))
+  const actions = [...step.actions.slice(0, i), next, ...step.actions.slice(i)]
+  await updateStep(stepId, { actions })
+  return id
+}
+
+/**
  * Met à jour une action par `id`. Le patch remplace les champs fournis.
  * On préserve l'id et le kind (le kind est figé à la création — si tu veux
  * changer de kind, supprime et recrée).

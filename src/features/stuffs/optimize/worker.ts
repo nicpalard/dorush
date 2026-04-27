@@ -1,45 +1,50 @@
-// Worker d'optimisation — reçoit un Snapshot déjà préparé côté main,
-// exécute le B&B et poste les messages de progression / fin.
+// Worker du solveur — protocole minimal.
 //
-// Pourquoi snapshot côté main : Dexie est côté UI et nos données sont déjà
-// en mémoire. On évite de dupliquer la connexion IndexedDB dans le worker.
+// Reçoit `start` avec un Snapshot pré-construit côté main (Dexie est seulement
+// disponible côté UI). Exécute `runOptimize` et poste init / progress / done.
+//
+// L'annulation se fait via `worker.terminate()` côté main (le solveur tourne
+// sync dans un message listener, impossible de le coopérer via postMessage).
 
 import { runOptimize } from './solver'
-import type { Snapshot } from './solver'
-import type { OptimizeConstraints, OptimizeMessage, SolutionSlots } from './types'
+import type { Snapshot } from './snapshot'
+import type { SolutionSlots, SolverMsg } from './types'
 
-type InMsg =
-  | {
-      kind: 'start'
-      snapshot: Snapshot
-      constraints: OptimizeConstraints
-      initialSlots?: SolutionSlots
-    }
-  | { kind: 'stop' }
-
-let cancelled = false
+interface InMsg {
+  kind: 'start'
+  snapshot: Snapshot
+  initialSlots?: SolutionSlots
+}
 
 self.addEventListener('message', (e: MessageEvent<InMsg>) => {
   const msg = e.data
-  if (msg.kind === 'stop') {
-    cancelled = true
-    return
-  }
   if (msg.kind !== 'start') return
-  cancelled = false
 
+  // Init : poste la taille du pool par slot.
+  const poolSizeBySlot: Record<string, number> = {}
+  for (const [slotId, cands] of Object.entries(msg.snapshot.candidatesBySlot)) {
+    poolSizeBySlot[slotId] = cands.length
+  }
+  postOut({ kind: 'init', poolSizeBySlot })
+
+  // Run synchrone — le worker n'a rien d'autre à faire, donc OK.
   const result = runOptimize({
     snapshot: msg.snapshot,
-    constraints: msg.constraints,
     initialSlots: msg.initialSlots,
     onProgress: (p) => {
-      postOut(p)
+      postOut({
+        kind: 'progress',
+        bestSlots: p.bestSlots,
+        bestScore: p.bestScore,
+        iteration: p.iteration,
+        elapsedMs: p.elapsedMs,
+        byslot: p.byslot,
+      })
     },
-    isCancelled: () => cancelled,
   })
   postOut(result)
 })
 
-function postOut(msg: OptimizeMessage) {
-  (self as unknown as Worker).postMessage(msg)
+function postOut(msg: SolverMsg): void {
+  ;(self as unknown as Worker).postMessage(msg)
 }

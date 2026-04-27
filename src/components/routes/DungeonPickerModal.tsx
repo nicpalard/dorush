@@ -94,18 +94,23 @@ export function DungeonPickerModal({ contextLevel, initial, onCancel, onConfirm 
       >
         {/* Header */}
         <header className="flex items-start justify-between gap-4 px-6 pt-5 pb-4 border-b border-arcane-500/30">
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="text-[10px] font-mono uppercase tracking-[0.25em] text-gold-400/90">
               {stage === 'pick-dungeon' ? 'Choisir un donjon' : 'Succès à cibler'}
             </div>
-            <h2 className="heading-dofus text-xl mt-1 truncate">
-              {selectedDungeon?.name ?? 'Donjons'}
-            </h2>
-            {stage === 'pick-dungeon' && contextLevel != null && (
-              <p className="text-[11px] font-mono text-white/50 mt-0.5">
-                Contexte : niveau {contextLevel}
-              </p>
-            )}
+            <div className="flex items-center gap-3 mt-1 min-w-0">
+              <h2 className="heading-dofus text-xl truncate">
+                {selectedDungeon?.name ?? 'Donjons'}
+              </h2>
+              {contextLevel != null && (
+                <span
+                  className="chip border-gold-500/60 text-gold-300 shrink-0"
+                  title="Niveau du perso à cet instant de la route"
+                >
+                  Lv {contextLevel}
+                </span>
+              )}
+            </div>
           </div>
           <div className="flex gap-2 shrink-0">
             {stage === 'pick-achievements' && (
@@ -165,13 +170,7 @@ export function DungeonPickerModal({ contextLevel, initial, onCancel, onConfirm 
             <AchievementList
               dungeonId={dungeonId!}
               selected={achievementIds}
-              onToggle={(id) =>
-                setAchievementIds((ids) =>
-                  ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id],
-                )
-              }
-              onSelectAll={(ids) => setAchievementIds(ids)}
-              onClear={() => setAchievementIds([])}
+              onChange={setAchievementIds}
             />
           )}
         </div>
@@ -275,18 +274,30 @@ function DungeonList({
 
 /* --------- Étape 2 : liste des succès du donjon --------- */
 
+/**
+ * Liste des succès d'un donjon, séparée en deux sections :
+ *   1. Succès atomiques (cliquables individuellement)
+ *   2. Méta-succès (déps ⊆ atomiques de ce donjon)
+ *
+ * Auto-toggle bidirectionnel :
+ *   - Cocher un atomique : si toutes les deps d'un méta sont cochées, le méta
+ *     se coche automatiquement. Décocher une dep décoche le méta.
+ *   - Cocher un méta : ajoute toutes ses deps à la sélection (donc le méta
+ *     reste auto-coché par la règle ci-dessus). Décocher = retire le méta +
+ *     toutes ses deps (bundle off).
+ *
+ * Le state remonte au parent via `onChange(nextIds)` — `nextIds` contient à
+ * la fois les atomiques et les métas auto/explicitement sélectionnés (un
+ * seul `achievementIds: number[]` flat persisté côté action).
+ */
 function AchievementList({
   dungeonId,
   selected,
-  onToggle,
-  onSelectAll,
-  onClear,
+  onChange,
 }: {
   dungeonId: number
   selected: number[]
-  onToggle: (id: number) => void
-  onSelectAll: (ids: number[]) => void
-  onClear: () => void
+  onChange: (next: number[]) => void
 }) {
   const dungeon = useLiveQuery(() => db.dungeons.get(dungeonId), [dungeonId])
   const achievements = useDungeonAchievements(dungeon)
@@ -302,55 +313,181 @@ function AchievementList({
     )
   }
 
-  const allIds = achievements.map((a) => a.id)
-  const allSelected = allIds.every((id) => selected.includes(id))
+  const atomics = achievements.filter(
+    (a) => !a.needsAchievementIds || a.needsAchievementIds.length === 0,
+  )
+  const metas = achievements.filter(
+    (a) => a.needsAchievementIds && a.needsAchievementIds.length > 0,
+  )
+  const achievementsById = new Map(achievements.map((a) => [a.id, a]))
+
+  /**
+   * Recalcule l'inclusion automatique des métas après un changement
+   * d'atomiques. Pour chaque méta : présent dans la sélection ssi toutes
+   * ses deps sont sélectionnées.
+   */
+  const reconcileMetas = (ids: number[]): number[] => {
+    const set = new Set(ids)
+    for (const m of metas) {
+      const deps = m.needsAchievementIds ?? []
+      const allDepsIn = deps.every((d) => set.has(d))
+      if (allDepsIn) set.add(m.id)
+      else set.delete(m.id)
+    }
+    return [...set]
+  }
+
+  const toggleAtomic = (id: number) => {
+    const set = new Set(selected)
+    if (set.has(id)) set.delete(id)
+    else set.add(id)
+    onChange(reconcileMetas([...set]))
+  }
+
+  const toggleMeta = (m: typeof metas[number]) => {
+    const set = new Set(selected)
+    const deps = m.needsAchievementIds ?? []
+    if (set.has(m.id)) {
+      // Bundle off : retire le méta + toutes ses deps.
+      set.delete(m.id)
+      for (const d of deps) set.delete(d)
+    } else {
+      // Bundle on : ajoute toutes les deps (le méta sera auto-ajouté
+      // par reconcileMetas puisque toutes les deps seront dedans).
+      for (const d of deps) set.add(d)
+    }
+    onChange(reconcileMetas([...set]))
+  }
+
+  const allAtomicIds = atomics.map((a) => a.id)
+  const allAtomicSelected = allAtomicIds.length > 0 && allAtomicIds.every((id) => selected.includes(id))
 
   return (
     <div>
       <div className="px-6 py-2 flex items-center justify-between text-[11px] font-mono uppercase tracking-wider text-white/50 border-b border-arcane-500/10">
-        <span>{achievements.length} succès</span>
+        <span>
+          {atomics.length} succès
+          {metas.length > 0 && (
+            <span className="text-arcane-300 ml-2">+ {metas.length} méta</span>
+          )}
+        </span>
         <div className="flex gap-2">
           <button
-            onClick={() => (allSelected ? onClear() : onSelectAll(allIds))}
+            onClick={() =>
+              onChange(reconcileMetas(allAtomicSelected ? [] : allAtomicIds))
+            }
             className="text-arcane-300 hover:text-white"
           >
-            {allSelected ? 'Tout désélectionner' : 'Tout sélectionner'}
+            {allAtomicSelected ? 'Tout désélectionner' : 'Tout sélectionner'}
           </button>
         </div>
       </div>
       <ul className="divide-y divide-arcane-500/10">
-        {achievements.map((a) => {
-          const checked = selected.includes(a.id)
-          return (
-            <li key={a.id}>
-              <label className="flex items-start gap-3 px-6 py-2.5 hover:bg-ink-800/60 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={checked}
-                  onChange={() => onToggle(a.id)}
-                  className="mt-1 accent-gold-500"
-                />
-                <div className="h-10 w-10 shrink-0 rounded-sm overflow-hidden bg-ink-900/60 border border-arcane-500/30 flex items-center justify-center">
-                  {a.img ? (
-                    <img src={a.img} alt="" className="w-full h-full object-contain" />
-                  ) : (
-                    <span className="text-lg opacity-30">🏆</span>
-                  )}
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="text-sm text-white truncate">{a.name}</div>
-                  <div className="text-[11px] font-mono text-white/50 flex items-center gap-2">
-                    {a.level != null && a.level > 0 && <span>Lv {a.level}</span>}
-                    {a.points != null && a.points > 0 && (
-                      <span className="text-gold-300">{a.points} pts</span>
-                    )}
-                  </div>
-                </div>
-              </label>
-            </li>
-          )
-        })}
+        {atomics.map((a) => (
+          <AchievementListItem
+            key={a.id}
+            achievement={a}
+            checked={selected.includes(a.id)}
+            onToggle={() => toggleAtomic(a.id)}
+          />
+        ))}
       </ul>
+
+      {metas.length > 0 && (
+        <>
+          <div className="px-6 pt-4 pb-2 text-[10px] font-mono uppercase tracking-[0.25em] text-arcane-300 border-t border-arcane-500/20">
+            Méta-succès
+            <span className="ml-2 normal-case tracking-normal text-white/40">
+              auto-validés quand tous les succès requis sont sélectionnés
+            </span>
+          </div>
+          <ul className="divide-y divide-arcane-500/10">
+            {metas.map((m) => (
+              <AchievementListItem
+                key={m.id}
+                achievement={m}
+                checked={selected.includes(m.id)}
+                onToggle={() => toggleMeta(m)}
+                deps={(m.needsAchievementIds ?? [])
+                  .map((id) => achievementsById.get(id))
+                  .filter((x): x is NonNullable<typeof x> => x != null)}
+                depsSelected={selected}
+              />
+            ))}
+          </ul>
+        </>
+      )}
     </div>
+  )
+}
+
+function AchievementListItem({
+  achievement: a,
+  checked,
+  onToggle,
+  deps,
+  depsSelected,
+}: {
+  achievement: { id: number; name?: string; img?: string; level?: number; points?: number }
+  checked: boolean
+  onToggle: () => void
+  /** Si fourni : c'est un méta. Affiche la liste des deps requises. */
+  deps?: Array<{ id: number; name?: string }>
+  depsSelected?: number[]
+}) {
+  const isMeta = deps != null
+  const depsSet = new Set(depsSelected ?? [])
+  return (
+    <li>
+      <label className="flex items-start gap-3 px-6 py-2.5 hover:bg-ink-800/60 cursor-pointer">
+        <input
+          type="checkbox"
+          checked={checked}
+          onChange={onToggle}
+          className="mt-1 accent-gold-500"
+        />
+        <div className="h-10 w-10 shrink-0 rounded-sm overflow-hidden bg-ink-900/60 border border-arcane-500/30 flex items-center justify-center">
+          {a.img ? (
+            <img src={a.img} alt="" className="w-full h-full object-contain" />
+          ) : (
+            <span className="text-lg opacity-30">🏆</span>
+          )}
+        </div>
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-sm text-white truncate">{a.name}</span>
+            {isMeta && (
+              <span className="text-[9px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded-sm border border-arcane-400/60 text-arcane-200 bg-arcane-900/30">
+                Méta
+              </span>
+            )}
+          </div>
+          <div className="text-[11px] font-mono text-white/50 flex items-center gap-2 flex-wrap">
+            {a.level != null && a.level > 0 && <span>Lv {a.level}</span>}
+            {a.points != null && a.points > 0 && (
+              <span className="text-gold-300">{a.points} pts</span>
+            )}
+          </div>
+          {isMeta && deps && deps.length > 0 && (
+            <div className="text-[11px] text-white/50 mt-1 flex flex-wrap gap-x-2 gap-y-0.5">
+              <span className="text-arcane-300/70 font-mono">requiert:</span>
+              {deps.map((d, i) => (
+                <span
+                  key={d.id}
+                  className={
+                    depsSet.has(d.id) ? 'text-moss-300' : 'text-white/40'
+                  }
+                  title={depsSet.has(d.id) ? 'Sélectionné' : 'Non sélectionné'}
+                >
+                  {depsSet.has(d.id) ? '✓ ' : '○ '}
+                  {d.name ?? `#${d.id}`}
+                  {i < deps.length - 1 ? ',' : ''}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      </label>
+    </li>
   )
 }

@@ -2,12 +2,23 @@ import { useMemo, useState } from 'react'
 import { Link, useParams, useNavigate } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, type Stuff } from '@/db/schema'
-import { SLOTS, SLOT_POSITION, type StuffSlotDef, type StuffSlotId } from '@/features/stuffs/slots'
+import {
+  DOFUS_SLOT_IDS,
+  isDofusSlot,
+  isRingSlot,
+  otherRingSlot,
+  SLOTS,
+  SLOT_POSITION,
+  type StuffSlotId,
+} from '@/features/stuffs/slots'
+import { useSlotLabels } from '@/features/stuffs/slotLabels'
 import { duplicateStuff, equipItem, equipWholeSet, parchoAll, parchoReset, renameStuff, resetStuff, setAlteration, setBaseStat, setParchoStat, updateStuff } from '@/features/stuffs/stuffActions'
 import { ItemPickerModal } from '@/components/stuffs/ItemPickerModal'
 import { ItemHoverCard } from '@/components/items/ItemTooltip'
+import { Tooltip } from '@/components/ui/Tooltip'
 import { HeroHp, HeroMedallion } from '@/components/stuffs/StatMedallion'
 import { getCharacteristicIcon } from '@/assets/icons/characteristics'
+import { getSlotPlaceholderIcon } from '@/assets/icons/inventorySlots'
 import {
   BASE_INVOCATIONS,
   basePaAtLevel,
@@ -35,10 +46,13 @@ import {
   type StuffItemsBonus,
 } from '@/features/stuffs/stats'
 import { useCharIsPercent, useStuffBonuses, type ActiveSetBonus } from '@/features/stuffs/aggregate'
+import { useEffectiveStuffLevel } from '@/features/stuffs/level'
 import { evaluateCriterion } from '@/features/criterions/evaluate'
 import { useStuffRenderUrl } from '@/features/stuffs/lookRenderer'
 import { BreedPickerModal } from '@/components/routes/BreedPickerModal'
-import { AutoGenerateModal } from '@/components/stuffs/AutoGenerateModal'
+import { AutoGenPanel } from '@/components/stuffs/AutoGenPanel'
+import { SlotAlternativesPopover } from '@/components/stuffs/SlotAlternativesPopover'
+import type { SlotAlternative, SlotScores, SolutionSlots } from '@/features/stuffs/optimize'
 
 // IDs DofusDB des caractéristiques utilisées dans le panneau stuff.
 // Source : src/assets/icons/characteristics.ts (CHARACTERISTIC_ICONS).
@@ -115,7 +129,82 @@ export function StuffDetailPage() {
     [id],
   )
   const [pickerSlotId, setPickerSlotId] = useState<StuffSlotId | null>(null)
-  const [autoGenOpen, setAutoGenOpen] = useState(false)
+  // Mode auto-gen : layout réagencé (panel à droite à la place des stats),
+  // grille de slots devient "vivante" (proposition + lock).
+  const [autoGenMode, setAutoGenMode] = useState(false)
+  const [proposedSlots, setProposedSlots] = useState<SolutionSlots | null>(null)
+  const [proposedScores, setProposedScores] = useState<SlotScores | null>(null)
+  const [lockedSlots, setLockedSlots] = useState<Set<StuffSlotId>>(new Set())
+  // Popover des alternatives : slot ouvert + rect du déclencheur (cellule).
+  const [altsPopover, setAltsPopover] = useState<{
+    slotId: StuffSlotId
+    rect: DOMRect
+  } | null>(null)
+  // Quand l'utilisateur swap manuellement vers une alternative, on patch
+  // proposedSlots et proposedScores en place (la nouvelle entrée garde le
+  // même `alternatives[]` pour pouvoir re-swap).
+  const swapToAlternative = (slotId: StuffSlotId, alt: SlotAlternative) => {
+    setProposedSlots((prev) => {
+      if (!prev) return prev
+      return { ...prev, [slotId]: alt.itemId }
+    })
+    setProposedScores((prev) => {
+      if (!prev) return prev
+      const cur = prev[slotId]
+      const alternatives = cur?.alternatives ?? [alt]
+      return {
+        ...prev,
+        [slotId]: { itemId: alt.itemId, score: alt.score, alternatives },
+      }
+    })
+  }
+  const toggleSlotLock = (slotId: StuffSlotId) => {
+    setLockedSlots((s) => {
+      const next = new Set(s)
+      if (next.has(slotId)) next.delete(slotId)
+      else next.add(slotId)
+      return next
+    })
+  }
+  // Si le picker concerne un anneau, on a besoin de connaître l'ITEM de
+  // l'autre slot d'anneau pour savoir s'il est en panoplie (la règle
+  // d'unicité des anneaux ne s'applique qu'aux anneaux de set).
+  const otherRingItemId = useMemo(() => {
+    if (!pickerSlotId || !isRingSlot(pickerSlotId) || !stuff) return undefined
+    const other = otherRingSlot(pickerSlotId)
+    return other ? stuff.slots[other] : undefined
+  }, [pickerSlotId, stuff])
+  const otherRingItem = useLiveQuery(
+    () => (otherRingItemId != null ? db.items.get(otherRingItemId) : undefined),
+    [otherRingItemId],
+  )
+
+  // IDs à masquer dans le picker (règles d'unicité par type de slot).
+  //   - Slots Dofus : on masque tout Dofus/Trophée déjà équipé ailleurs.
+  //   - Slots Anneaux : on masque l'anneau de l'autre slot SEULEMENT s'il
+  //     appartient à une panoplie (itemSetId > 0). Un anneau hors set peut
+  //     être équipé deux fois.
+  //   - Autres slots : `undefined` → pas d'exclusion supplémentaire.
+  const excludedPickerItemIds = useMemo(() => {
+    if (!pickerSlotId || !stuff) return undefined
+    if (isDofusSlot(pickerSlotId)) {
+      const ids = new Set<number>()
+      for (const other of DOFUS_SLOT_IDS) {
+        if (other === pickerSlotId) continue
+        const id = stuff.slots[other]
+        if (typeof id === 'number') ids.add(id)
+      }
+      return ids
+    }
+    if (isRingSlot(pickerSlotId)) {
+      const setId = otherRingItem?.itemSetId
+      if (otherRingItem && typeof setId === 'number' && setId > 0) {
+        return new Set<number>([otherRingItem.id])
+      }
+      return undefined
+    }
+    return undefined
+  }, [pickerSlotId, stuff, otherRingItem])
   const bonuses = useStuffBonuses(stuff ?? undefined)
   const isPercent = useCharIsPercent()
   const pctSuffix = (charId: number) => (isPercent[charId] ? '%' : '')
@@ -124,6 +213,9 @@ export function StuffDetailPage() {
     () => new Map((characteristics ?? []).map((c) => [c.id, c.name ?? `#${c.id}`])),
     [characteristics],
   )
+  // ⚠ Hook AVANT les early returns pour respecter les rules-of-hooks React.
+  // `useEffectiveStuffLevel` accepte un stuff undefined (renvoie 0).
+  const derivedLevel = useEffectiveStuffLevel(stuff ?? undefined)
 
   if (stuff === undefined) return <p className="text-white/80">Chargement…</p>
   if (!stuff) {
@@ -135,7 +227,6 @@ export function StuffDetailPage() {
     )
   }
 
-  const equippedCount = Object.keys(stuff.slots).length
   const itemsBonus: StuffItemsBonus = bonuses.byCharId
 
   const pickerSlot = pickerSlotId ? SLOTS.find((s) => s.id === pickerSlotId) ?? null : null
@@ -145,7 +236,12 @@ export function StuffDetailPage() {
   // PA = 6 baseline + bonus items (charId 1).
   // PM = 3 baseline + bonus items (charId 23).
   // Portée = bonus items (charId 19).
-  const effectiveLevel = stuff.targetLevel ?? 200
+  // Distinction :
+  //   - `derivedLevel` (= niveau du stuff) = max(item.level) — affichage/identité
+  //   - `effectiveLevel` (= niveau du perso) = `stuff.targetLevel` manuel,
+  //      utilisé pour HP / PA / budget de stats / criterions PL
+  // Ils peuvent diverger : un perso lvl 200 peut tester un stuff lvl 100.
+  const effectiveLevel = stuff.targetLevel && stuff.targetLevel > 0 ? stuff.targetLevel : 200
   const vitalityTotal = statTotal(stuff.base, stuff.parcho, itemsBonus, 'vitality')
   const hpTotal = totalHp(effectiveLevel, vitalityTotal)
   // Altération de forgemagie : +1 PA / +1 PM / +1 PO quand activée.
@@ -198,6 +294,122 @@ export function StuffDetailPage() {
     strengthTotal, chanceTotal, agilityTotal, intelTotal,
   )                                                              // +1 init / stat élémentaire
 
+  // Panneaux stats de la colonne droite (résistances + forgemagie + panoplies).
+  // Extraits dans une variable car ils peuvent vivre à 2 endroits :
+  //   - Mode normal : dans la colonne droite
+  //   - Mode auto-gen : appendés à la colonne gauche (la droite est prise par
+  //     `<AutoGenPanel>`)
+  const rightStatsPanels = (
+    <>
+      <StatPanel title="Résistances et dommages">
+        <div className="grid grid-cols-[auto_repeat(5,1fr)] gap-y-2 gap-x-1 text-xs font-mono items-center">
+          <div />
+          <ThIcon charId={CHAR.resNeutre} />
+          <ThIcon charId={CHAR.resTerre} />
+          <ThIcon charId={CHAR.resFeu} />
+          <ThIcon charId={CHAR.resEau} />
+          <ThIcon charId={CHAR.resAir} />
+          <RowLabel>Do.</RowLabel>
+          <BonusCell value={effectiveElementDmg(itemsBonus, CHAR.dmgNeutre)} label="Dommages Neutre (flat)" />
+          <BonusCell value={effectiveElementDmg(itemsBonus, CHAR.dmgTerre)}  label="Dommages Terre (flat)" />
+          <BonusCell value={effectiveElementDmg(itemsBonus, CHAR.dmgFeu)}    label="Dommages Feu (flat)" />
+          <BonusCell value={effectiveElementDmg(itemsBonus, CHAR.dmgEau)}    label="Dommages Eau (flat)" />
+          <BonusCell value={effectiveElementDmg(itemsBonus, CHAR.dmgAir)}    label="Dommages Air (flat)" />
+          <RowLabel>Rés.</RowLabel>
+          <BonusCell value={itemBonusFor(itemsBonus, 58)} label="Résistance Neutre (flat)" />
+          <BonusCell value={itemBonusFor(itemsBonus, 54)} label="Résistance Terre (flat)" />
+          <BonusCell value={itemBonusFor(itemsBonus, 55)} label="Résistance Feu (flat)" />
+          <BonusCell value={itemBonusFor(itemsBonus, 56)} label="Résistance Eau (flat)" />
+          <BonusCell value={itemBonusFor(itemsBonus, 57)} label="Résistance Air (flat)" />
+          <RowLabel>Rés. %</RowLabel>
+          <BonusCell value={itemBonusFor(itemsBonus, CHAR.resNeutre)} suffix={pctSuffix(CHAR.resNeutre)} cap={RES_PERCENT_MAX} label="Résistance Neutre %" />
+          <BonusCell value={itemBonusFor(itemsBonus, CHAR.resTerre)}  suffix={pctSuffix(CHAR.resTerre)}  cap={RES_PERCENT_MAX} label="Résistance Terre %" />
+          <BonusCell value={itemBonusFor(itemsBonus, CHAR.resFeu)}    suffix={pctSuffix(CHAR.resFeu)}    cap={RES_PERCENT_MAX} label="Résistance Feu %" />
+          <BonusCell value={itemBonusFor(itemsBonus, CHAR.resEau)}    suffix={pctSuffix(CHAR.resEau)}    cap={RES_PERCENT_MAX} label="Résistance Eau %" />
+          <BonusCell value={itemBonusFor(itemsBonus, CHAR.resAir)}    suffix={pctSuffix(CHAR.resAir)}    cap={RES_PERCENT_MAX} label="Résistance Air %" />
+        </div>
+        <div className="mt-4 pt-4 border-t border-arcane-500/20 grid grid-cols-[auto_repeat(6,1fr)] gap-y-2 gap-x-1 text-xs font-mono items-center">
+          <div />
+          <ThIcon charId={CHAR.dmgCrit} />
+          <ThIcon charId={CHAR.dmgMelee} />
+          <ThIcon charId={CHAR.dmgDistance} />
+          <ThIcon charId={CHAR.dmgSort} />
+          <ThIcon charId={CHAR.dmgPush} />
+          <ThIcon charId={CHAR.dmgArme} />
+          <RowLabel>Do.</RowLabel>
+          <BonusCell value={itemBonusFor(itemsBonus, CHAR.dmgCrit)}     suffix={pctSuffix(CHAR.dmgCrit)}     label="Dommages Critiques (flat)" />
+          <BonusCell value={itemBonusFor(itemsBonus, CHAR.dmgMelee)}    suffix={pctSuffix(CHAR.dmgMelee)}    label="Dommages Mêlée %" />
+          <BonusCell value={itemBonusFor(itemsBonus, CHAR.dmgDistance)} suffix={pctSuffix(CHAR.dmgDistance)} label="Dommages Distance %" />
+          <BonusCell value={itemBonusFor(itemsBonus, CHAR.dmgSort)}     suffix={pctSuffix(CHAR.dmgSort)}     label="Dommages Sorts %" />
+          <BonusCell value={itemBonusFor(itemsBonus, CHAR.dmgPush)}     suffix={pctSuffix(CHAR.dmgPush)}     label="Dommages Poussée (flat)" />
+          <BonusCell value={itemBonusFor(itemsBonus, CHAR.dmgArme)}     suffix={pctSuffix(CHAR.dmgArme)}     label="Dommages Armes %" />
+          <RowLabel>Rés.</RowLabel>
+          <BonusCell value={itemBonusFor(itemsBonus, CHAR.resCrit)}     suffix={pctSuffix(CHAR.resCrit)}     label="Réduction dégâts Critiques reçus (flat)" />
+          <BonusCell value={itemBonusFor(itemsBonus, CHAR.resMelee)}    suffix={pctSuffix(CHAR.resMelee)}    label="Réduction dégâts Mêlée reçus %" />
+          <BonusCell value={itemBonusFor(itemsBonus, CHAR.resDistance)} suffix={pctSuffix(CHAR.resDistance)} label="Réduction dégâts Distance reçus %" />
+          <BonusCell value={itemBonusFor(itemsBonus, CHAR.resSort)}     suffix={pctSuffix(CHAR.resSort)}     label="Réduction dégâts Sorts reçus %" />
+          <BonusCell value={itemBonusFor(itemsBonus, CHAR.resPush)}     suffix={pctSuffix(CHAR.resPush)}     label="Réduction dégâts Poussée reçus (flat)" />
+          <BonusCell value={itemBonusFor(itemsBonus, CHAR.resArme)}     suffix={pctSuffix(CHAR.resArme)}     label="Réduction dégâts Armes reçus %" />
+        </div>
+      </StatPanel>
+
+      <StatPanel title="Forgemagie">
+        <label className="flex items-start gap-3 cursor-pointer select-none group">
+          <input
+            type="checkbox"
+            checked={alterationOn}
+            onChange={(e) => setAlteration(stuff.id, e.target.checked)}
+            className="mt-0.5 h-4 w-4 accent-gold-500 cursor-pointer"
+          />
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-3 flex-wrap">
+              <span className="text-sm text-white font-semibold group-hover:text-gold-200 transition-colors">
+                Altération
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-moss-300">
+                <CharIcon id={CHAR.pa} className="h-3.5 w-3.5" />
+                <span>+1 PA</span>
+                <span className="text-white/30 mx-0.5">·</span>
+                <CharIcon id={CHAR.pm} className="h-3.5 w-3.5" />
+                <span>+1 PM</span>
+                <span className="text-white/30 mx-0.5">·</span>
+                <CharIcon id={CHAR.portee} className="h-3.5 w-3.5" />
+                <span>+1 PO</span>
+              </span>
+            </div>
+            <p className="mt-1 text-[11px] text-white/50 leading-snug">
+              Bonus de forgemagie exotique appliqué sur le stuff complet.
+              Décoche si tu testes sans.
+            </p>
+          </div>
+        </label>
+        <p className="mt-3 pt-3 border-t border-arcane-500/20 text-[10px] font-mono text-white/30 uppercase tracking-wider">
+          Runes individuelles à venir
+        </p>
+      </StatPanel>
+
+      <StatPanel title="Bonus de panoplie">
+        {bonuses.activeSets.length === 0 ? (
+          <p className="text-xs text-gold-300/50 font-mono">
+            Aucune panoplie active (minimum 2 items d'un même set).
+          </p>
+        ) : (
+          <div className="space-y-3">
+            {bonuses.activeSets.map((set) => (
+              <SetBonusBlock
+                key={set.setId}
+                set={set}
+                charNamesById={charNamesById}
+                isPercentByCharId={isPercent}
+                stuffId={stuff.id}
+              />
+            ))}
+          </div>
+        )}
+      </StatPanel>
+    </>
+  )
+
   return (
     <div className="space-y-4">
       <Link to="/stuffs" className="text-sm text-gold-300 hover:text-white">
@@ -211,8 +423,17 @@ export function StuffDetailPage() {
           onChange={(e) => renameStuff(stuff.id, e.target.value)}
           className="flex-1 min-w-[280px] bg-transparent heading-dofus text-3xl text-gold-100 outline-none border-b border-transparent hover:border-gold-800/60 focus:border-gold-500 transition-colors"
         />
-        <label className="flex items-center gap-3 text-sm text-gold-300">
-          <span className="uppercase tracking-wider text-[11px] text-white/60">Niv.</span>
+        <div
+          className="flex items-center gap-1 text-sm text-gold-300"
+          title="Max(item.level) parmi les items équipés"
+        >
+          <span className="uppercase tracking-wider text-[10px] text-white/50">Niv. stuff</span>
+          <span className="tabular-nums text-lg font-display text-gold-200">
+            {derivedLevel > 0 ? derivedLevel : '—'}
+          </span>
+        </div>
+        <label className="flex items-center gap-2 text-sm text-gold-300" title="Niveau du perso pour qui le stuff est conçu — sert au budget de stats, HP, PA, criterions">
+          <span className="uppercase tracking-wider text-[10px] text-white/50">Niv. perso</span>
           <input
             type="text"
             inputMode="numeric"
@@ -227,15 +448,30 @@ export function StuffDetailPage() {
               updateStuff(stuff.id, { targetLevel: n })
             }}
             placeholder="200"
-            className="w-20 bg-ink-900/60 border border-gold-800/60 rounded-sm px-3 py-1.5 text-center tabular-nums text-gold-50 placeholder:text-white/20 focus:outline-none focus:border-gold-500"
+            className="w-16 bg-ink-900/60 border border-gold-800/60 rounded-sm px-2 py-1 text-center tabular-nums text-gold-50 placeholder:text-white/20 focus:outline-none focus:border-gold-500"
           />
         </label>
         <button
-          className="btn-ghost text-sm hover:!border-arcane-400 hover:!text-arcane-100"
-          onClick={() => setAutoGenOpen(true)}
-          title="Auto-générer le meilleur stuff selon des critères"
+          className={`btn-ghost text-sm transition-colors ${
+            autoGenMode
+              ? '!border-arcane-400 !text-arcane-100 bg-arcane-500/15'
+              : 'hover:!border-arcane-400 hover:!text-arcane-100'
+          }`}
+          onClick={() => {
+            if (autoGenMode) {
+              // Sortie du mode : on nettoie tout l'état éphémère.
+              setAutoGenMode(false)
+              setProposedSlots(null)
+              setProposedScores(null)
+              setLockedSlots(new Set())
+              setAltsPopover(null)
+            } else {
+              setAutoGenMode(true)
+            }
+          }}
+          title={autoGenMode ? 'Sortir du mode auto-gen' : 'Activer le mode auto-gen'}
         >
-          ✨ Auto-générer
+          ✨ Mode auto-gen{autoGenMode ? ' (actif)' : ''}
         </button>
         <button
           className="btn-ghost text-sm"
@@ -333,21 +569,55 @@ export function StuffDetailPage() {
               <StatLine charId={CHAR.piegePercent} label="Pui. Pièges" value={itemBonusFor(itemsBonus, CHAR.piegePercent)} suffix={pctSuffix(CHAR.piegePercent)} />
             </div>
           </StatPanel>
+
+          {/* En mode auto-gen, la colonne droite est prise par AutoGenPanel
+           *  → on déplace résistances/forgemagie/panoplies à la fin de la
+           *  colonne gauche pour ne pas perdre la lecture des stats. */}
+          {autoGenMode && rightStatsPanels}
         </aside>
 
-        {/* ==================== COLONNE CENTRE : perso + slots ==================== */}
-        <section className="panel-parchment p-6">
+        {/* ==================== COLONNE CENTRE : perso + slots ====================
+            `self-start` empêche la grille d'étirer la section sur toute la
+            hauteur de la ligne (sinon en mode auto-gen, le bloc dofus se
+            retrouve loin en bas). On veut que ça s'arrête après les dofus. */}
+        <section className="panel-parchment p-6 self-start">
           <div className="grid grid-cols-[auto_1fr_auto] gap-6 items-stretch">
             {/* pile gauche : chapeau, cape (haut) — arme, bouclier, familier (bas) */}
             <div className="flex flex-col justify-between gap-6">
               <div className="flex flex-col gap-3">
                 {LEFT_COLUMN_TOP.map((id) => (
-                  <SlotSquare key={id} stuff={stuff} slotId={id} onPick={() => setPickerSlotId(id)} criterionContext={criterionContext} />
+                  <SlotSquare
+                    key={id}
+                    stuff={stuff}
+                    slotId={id}
+                    onPick={() => setPickerSlotId(id)}
+                    criterionContext={criterionContext}
+                    autoGenMode={autoGenMode}
+                    proposedItemId={proposedSlots ? (proposedSlots[id] ?? null) : undefined}
+                    proposedScore={proposedScores?.[id]?.score}
+                    hasAlternatives={(proposedScores?.[id]?.alternatives?.length ?? 0) > 0}
+                    onShowAlternatives={(rect) => setAltsPopover({ slotId: id, rect })}
+                    locked={lockedSlots.has(id)}
+                    onToggleLock={() => toggleSlotLock(id)}
+                  />
                 ))}
               </div>
               <div className="flex flex-col gap-3">
                 {LEFT_COLUMN_BOTTOM.map((id) => (
-                  <SlotSquare key={id} stuff={stuff} slotId={id} onPick={() => setPickerSlotId(id)} criterionContext={criterionContext} />
+                  <SlotSquare
+                    key={id}
+                    stuff={stuff}
+                    slotId={id}
+                    onPick={() => setPickerSlotId(id)}
+                    criterionContext={criterionContext}
+                    autoGenMode={autoGenMode}
+                    proposedItemId={proposedSlots ? (proposedSlots[id] ?? null) : undefined}
+                    proposedScore={proposedScores?.[id]?.score}
+                    hasAlternatives={(proposedScores?.[id]?.alternatives?.length ?? 0) > 0}
+                    onShowAlternatives={(rect) => setAltsPopover({ slotId: id, rect })}
+                    locked={lockedSlots.has(id)}
+                    onToggleLock={() => toggleSlotLock(id)}
+                  />
                 ))}
               </div>
             </div>
@@ -367,7 +637,20 @@ export function StuffDetailPage() {
             {/* pile droite : amulette, anneaux, ceinture, bottes */}
             <div className="flex flex-col gap-3">
               {RIGHT_COLUMN.map((id) => (
-                <SlotSquare key={id} stuff={stuff} slotId={id} onPick={() => setPickerSlotId(id)} criterionContext={criterionContext} />
+                <SlotSquare
+                  key={id}
+                  stuff={stuff}
+                  slotId={id}
+                  onPick={() => setPickerSlotId(id)}
+                  criterionContext={criterionContext}
+                  autoGenMode={autoGenMode}
+                  proposedItemId={proposedSlots ? (proposedSlots[id] ?? null) : undefined}
+                  proposedScore={proposedScores?.[id]?.score}
+                  hasAlternatives={(proposedScores?.[id]?.alternatives?.length ?? 0) > 0}
+                  onShowAlternatives={(rect) => setAltsPopover({ slotId: id, rect })}
+                  locked={lockedSlots.has(id)}
+                  onToggleLock={() => toggleSlotLock(id)}
+                />
               ))}
             </div>
           </div>
@@ -385,131 +668,76 @@ export function StuffDetailPage() {
                   onPick={() => setPickerSlotId(id)}
                   size="md"
                   criterionContext={criterionContext}
+                  autoGenMode={autoGenMode}
+                  proposedItemId={proposedSlots ? (proposedSlots[id] ?? null) : undefined}
+                  proposedScore={proposedScores?.[id]?.score}
+                  hasAlternatives={(proposedScores?.[id]?.alternatives?.length ?? 0) > 0}
+                  onShowAlternatives={(rect) => setAltsPopover({ slotId: id, rect })}
+                  locked={lockedSlots.has(id)}
+                  onToggleLock={() => toggleSlotLock(id)}
                 />
               ))}
             </div>
           </div>
 
-          <p className="mt-5 text-[11px] font-mono text-gold-300/40 text-center uppercase tracking-widest">
-            {equippedCount}/{SLOTS.length} slots équipés
-          </p>
         </section>
 
-        {/* ==================== COLONNE DROITE : résistances + panoplies ==================== */}
-        <aside className="space-y-5">
-          <StatPanel title="Résistances et dommages">
-            <div className="grid grid-cols-[auto_repeat(5,1fr)] gap-y-2 gap-x-1 text-xs font-mono items-center">
-              <div />
-              <ThIcon charId={CHAR.resNeutre} />
-              <ThIcon charId={CHAR.resTerre} />
-              <ThIcon charId={CHAR.resFeu} />
-              <ThIcon charId={CHAR.resEau} />
-              <ThIcon charId={CHAR.resAir} />
-              <RowLabel>Do.</RowLabel>
-              <BonusCell value={effectiveElementDmg(itemsBonus, CHAR.dmgNeutre)} label="Dommages Neutre (flat)" />
-              <BonusCell value={effectiveElementDmg(itemsBonus, CHAR.dmgTerre)}  label="Dommages Terre (flat)" />
-              <BonusCell value={effectiveElementDmg(itemsBonus, CHAR.dmgFeu)}    label="Dommages Feu (flat)" />
-              <BonusCell value={effectiveElementDmg(itemsBonus, CHAR.dmgEau)}    label="Dommages Eau (flat)" />
-              <BonusCell value={effectiveElementDmg(itemsBonus, CHAR.dmgAir)}    label="Dommages Air (flat)" />
-              <RowLabel>Rés.</RowLabel>
-              <BonusCell value={itemBonusFor(itemsBonus, 58)} label="Résistance Neutre (flat)" />
-              <BonusCell value={itemBonusFor(itemsBonus, 54)} label="Résistance Terre (flat)" />
-              <BonusCell value={itemBonusFor(itemsBonus, 55)} label="Résistance Feu (flat)" />
-              <BonusCell value={itemBonusFor(itemsBonus, 56)} label="Résistance Eau (flat)" />
-              <BonusCell value={itemBonusFor(itemsBonus, 57)} label="Résistance Air (flat)" />
-              <RowLabel>Rés. %</RowLabel>
-              <BonusCell value={itemBonusFor(itemsBonus, CHAR.resNeutre)} suffix={pctSuffix(CHAR.resNeutre)} cap={RES_PERCENT_MAX} label="Résistance Neutre %" />
-              <BonusCell value={itemBonusFor(itemsBonus, CHAR.resTerre)}  suffix={pctSuffix(CHAR.resTerre)}  cap={RES_PERCENT_MAX} label="Résistance Terre %" />
-              <BonusCell value={itemBonusFor(itemsBonus, CHAR.resFeu)}    suffix={pctSuffix(CHAR.resFeu)}    cap={RES_PERCENT_MAX} label="Résistance Feu %" />
-              <BonusCell value={itemBonusFor(itemsBonus, CHAR.resEau)}    suffix={pctSuffix(CHAR.resEau)}    cap={RES_PERCENT_MAX} label="Résistance Eau %" />
-              <BonusCell value={itemBonusFor(itemsBonus, CHAR.resAir)}    suffix={pctSuffix(CHAR.resAir)}    cap={RES_PERCENT_MAX} label="Résistance Air %" />
-            </div>
-
-            {/* Dommages & résistances par type d'attaque (crit / mêlée / dist / sort / push / piège) */}
-            <div className="mt-4 pt-4 border-t border-arcane-500/20 grid grid-cols-[auto_repeat(6,1fr)] gap-y-2 gap-x-1 text-xs font-mono items-center">
-              <div />
-              <ThIcon charId={CHAR.dmgCrit} />
-              <ThIcon charId={CHAR.dmgMelee} />
-              <ThIcon charId={CHAR.dmgDistance} />
-              <ThIcon charId={CHAR.dmgSort} />
-              <ThIcon charId={CHAR.dmgPush} />
-              <ThIcon charId={CHAR.dmgArme} />
-              <RowLabel>Do.</RowLabel>
-              <BonusCell value={itemBonusFor(itemsBonus, CHAR.dmgCrit)}     suffix={pctSuffix(CHAR.dmgCrit)}     label="Dommages Critiques (flat)" />
-              <BonusCell value={itemBonusFor(itemsBonus, CHAR.dmgMelee)}    suffix={pctSuffix(CHAR.dmgMelee)}    label="Dommages Mêlée %" />
-              <BonusCell value={itemBonusFor(itemsBonus, CHAR.dmgDistance)} suffix={pctSuffix(CHAR.dmgDistance)} label="Dommages Distance %" />
-              <BonusCell value={itemBonusFor(itemsBonus, CHAR.dmgSort)}     suffix={pctSuffix(CHAR.dmgSort)}     label="Dommages Sorts %" />
-              <BonusCell value={itemBonusFor(itemsBonus, CHAR.dmgPush)}     suffix={pctSuffix(CHAR.dmgPush)}     label="Dommages Poussée (flat)" />
-              <BonusCell value={itemBonusFor(itemsBonus, CHAR.dmgArme)}     suffix={pctSuffix(CHAR.dmgArme)}     label="Dommages Armes %" />
-              <RowLabel>Rés.</RowLabel>
-              <BonusCell value={itemBonusFor(itemsBonus, CHAR.resCrit)}     suffix={pctSuffix(CHAR.resCrit)}     label="Réduction dégâts Critiques reçus (flat)" />
-              <BonusCell value={itemBonusFor(itemsBonus, CHAR.resMelee)}    suffix={pctSuffix(CHAR.resMelee)}    label="Réduction dégâts Mêlée reçus %" />
-              <BonusCell value={itemBonusFor(itemsBonus, CHAR.resDistance)} suffix={pctSuffix(CHAR.resDistance)} label="Réduction dégâts Distance reçus %" />
-              <BonusCell value={itemBonusFor(itemsBonus, CHAR.resSort)}     suffix={pctSuffix(CHAR.resSort)}     label="Réduction dégâts Sorts reçus %" />
-              <BonusCell value={itemBonusFor(itemsBonus, CHAR.resPush)}     suffix={pctSuffix(CHAR.resPush)}     label="Réduction dégâts Poussée reçus (flat)" />
-              <BonusCell value={itemBonusFor(itemsBonus, CHAR.resArme)}     suffix={pctSuffix(CHAR.resArme)}     label="Réduction dégâts Armes reçus %" />
-            </div>
-          </StatPanel>
-
-          <StatPanel title="Forgemagie">
-            <label className="flex items-start gap-3 cursor-pointer select-none group">
-              <input
-                type="checkbox"
-                checked={alterationOn}
-                onChange={(e) => setAlteration(stuff.id, e.target.checked)}
-                className="mt-0.5 h-4 w-4 accent-gold-500 cursor-pointer"
-              />
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-3 flex-wrap">
-                  <span className="text-sm text-white font-semibold group-hover:text-gold-200 transition-colors">
-                    Altération
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-moss-300">
-                    <CharIcon id={CHAR.pa} className="h-3.5 w-3.5" />
-                    <span>+1 PA</span>
-                    <span className="text-white/30 mx-0.5">·</span>
-                    <CharIcon id={CHAR.pm} className="h-3.5 w-3.5" />
-                    <span>+1 PM</span>
-                    <span className="text-white/30 mx-0.5">·</span>
-                    <CharIcon id={CHAR.portee} className="h-3.5 w-3.5" />
-                    <span>+1 PO</span>
-                  </span>
-                </div>
-                <p className="mt-1 text-[11px] text-white/50 leading-snug">
-                  Bonus de forgemagie exotique appliqué sur le stuff complet.
-                  Décoche si tu testes sans.
-                </p>
-              </div>
-            </label>
-            <p className="mt-3 pt-3 border-t border-arcane-500/20 text-[10px] font-mono text-white/30 uppercase tracking-wider">
-              Runes individuelles à venir
-            </p>
-          </StatPanel>
-
-          <StatPanel title="Bonus de panoplie">
-            {bonuses.activeSets.length === 0 ? (
-              <p className="text-xs text-gold-300/50 font-mono">
-                Aucune panoplie active (minimum 2 items d'un même set).
-              </p>
-            ) : (
-              <div className="space-y-3">
-                {bonuses.activeSets.map((set) => (
-                  <SetBonusBlock
-                    key={set.setId}
-                    set={set}
-                    charNamesById={charNamesById}
-                    isPercentByCharId={isPercent}
-                    stuffId={stuff.id}
-                  />
-                ))}
-              </div>
-            )}
-          </StatPanel>
-        </aside>
+        {/* ==================== COLONNE DROITE ====================
+            Mode normal : résistances + forgemagie + panoplies
+            Mode auto-gen : panneau de configuration / contrôle de l'algo */}
+        {autoGenMode ? (
+          <AutoGenPanel
+            stuff={stuff}
+            lockedSlots={[...lockedSlots]}
+            onProposedSlots={setProposedSlots}
+            onProposedScores={setProposedScores}
+            onApply={async () => {
+              // On applique le `proposedSlots` du PARENT — il inclut les
+              // éventuels swaps manuels via le popover des alternatives
+              // (le panel n'a que la version brute du solveur).
+              const slots = proposedSlots
+              if (!slots) return
+              for (const s of SLOTS) {
+                const want = slots[s.id]
+                const have = stuff.slots[s.id]
+                if (want === have) continue
+                await equipItem(stuff.id, s.id, want ?? null)
+              }
+              setAutoGenMode(false)
+              setProposedSlots(null)
+              setProposedScores(null)
+              setLockedSlots(new Set())
+              setAltsPopover(null)
+            }}
+            onExit={() => {
+              setAutoGenMode(false)
+              setProposedSlots(null)
+              setProposedScores(null)
+              setLockedSlots(new Set())
+              setAltsPopover(null)
+            }}
+          />
+        ) : (
+          <aside className="space-y-5">{rightStatsPanels}</aside>
+        )}
       </div>
 
-      {autoGenOpen && (
-        <AutoGenerateModal stuff={stuff} onClose={() => setAutoGenOpen(false)} />
+      {/* Popover des alternatives — affiché par-dessus la grille en mode auto-gen
+       *  quand l'utilisateur clique sur un slot ayant des alternatives. */}
+      {altsPopover && proposedScores?.[altsPopover.slotId]?.alternatives && (
+        <SlotAlternativesPopover
+          slotId={altsPopover.slotId}
+          alternatives={proposedScores[altsPopover.slotId]!.alternatives ?? []}
+          currentItemId={proposedSlots?.[altsPopover.slotId] ?? null}
+          anchorRect={altsPopover.rect}
+          onSelect={(itemId) => {
+            const alt = proposedScores[altsPopover.slotId]!.alternatives!.find(
+              (a) => a.itemId === itemId,
+            )
+            if (alt) swapToAlternative(altsPopover.slotId, alt)
+          }}
+          onClose={() => setAltsPopover(null)}
+        />
       )}
 
       <ItemPickerModal
@@ -517,6 +745,12 @@ export function StuffDetailPage() {
         currentItemId={pickerSlotId ? stuff.slots[pickerSlotId] : undefined}
         targetLevel={stuff.targetLevel}
         criterionContext={criterionContext}
+        // Règles d'unicité selon le type de slot :
+        //   Dofus  → pas de duplication possible
+        //   Anneau → pas de duplication SI l'anneau de l'autre slot est
+        //            membre d'une panoplie (itemSetId > 0)
+        //   Autres → aucune exclusion spécifique
+        excludedItemIds={excludedPickerItemIds}
         onSelect={(itemId) => {
           if (pickerSlotId) equipItem(stuff.id, pickerSlotId, itemId)
         }}
@@ -901,7 +1135,7 @@ function BonusCell({
 
   if (!value) {
     return (
-      <Tooltip label={tooltip}>
+      <Tooltip label={tooltip} className="block w-full cursor-pointer" highlight>
         <span className="block text-center text-white/30">—</span>
       </Tooltip>
     )
@@ -912,7 +1146,7 @@ function BonusCell({
       ? 'text-moss-300'
       : 'text-blood-400'
   return (
-    <Tooltip label={tooltip}>
+    <Tooltip label={tooltip} className="block w-full cursor-pointer" highlight>
       <span className={`block text-center tabular-nums ${cls}`}>
         {value > 0 ? `+${value}` : value}
         {suffix}
@@ -922,46 +1156,6 @@ function BonusCell({
   )
 }
 
-/**
- * Tooltip CSS : pill arrondie avec flèche, fade + slide in au hover, cursor
- * pointer automatique. Fonctionne en CSS pur (group-hover), pas de portal.
- */
-function Tooltip({
-  label,
-  children,
-}: {
-  label?: string
-  children: React.ReactNode
-}) {
-  if (!label) return <>{children}</>
-  return (
-    <span className="relative group inline-block w-full cursor-pointer">
-      <span className="block rounded-sm px-1 py-0.5 -mx-1 -my-0.5 transition-colors group-hover:bg-gold-500/10 group-hover:ring-1 group-hover:ring-gold-500/30">
-        {children}
-      </span>
-      <span
-        className="pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-full mb-2 z-50
-                   opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0
-                   transition-all duration-150 ease-out
-                   max-w-[240px] whitespace-normal text-center
-                   rounded-md
-                   bg-gradient-to-b from-ink-700 to-ink-900
-                   border border-gold-500/50
-                   px-3 py-1.5 text-[11px] font-mono font-medium text-white leading-snug
-                   shadow-[0_6px_16px_-2px_rgba(0,0,0,0.6)]
-                   ring-1 ring-white/5"
-      >
-        {label}
-        <span
-          className="absolute left-1/2 -translate-x-1/2 top-full -mt-[5px]
-                     w-2 h-2 rotate-45
-                     bg-gradient-to-br from-ink-900 to-ink-900
-                     border-r border-b border-gold-500/50"
-        />
-      </span>
-    </span>
-  )
-}
 function RowLabel({ children }: { children: React.ReactNode }) {
   return <div className="text-[10px] font-mono uppercase tracking-wider text-white/50 pr-2">{children}</div>
 }
@@ -1010,6 +1204,13 @@ function SlotSquare({
   onPick,
   size = 'lg',
   criterionContext,
+  autoGenMode = false,
+  proposedItemId,
+  proposedScore,
+  hasAlternatives = false,
+  onShowAlternatives,
+  locked = false,
+  onToggleLock,
 }: {
   stuff: Stuff
   slotId: StuffSlotId
@@ -1028,15 +1229,44 @@ function SlotSquare({
     setCountsBySetId?: Record<number, number>
     occupiedPositions?: Set<number>
   }
+  /** Mode auto-gen actif → affiche la proposition à la place de l'équipé,
+   *  click droit toggle le lock au lieu de retirer. */
+  autoGenMode?: boolean
+  /** Item proposé par le solveur pour ce slot (mode auto-gen). null = vide. */
+  proposedItemId?: number | null
+  /** Score marginal de l'item proposé (mode auto-gen) — affiché en badge
+   *  bas-droite + propagé au tooltip. */
+  proposedScore?: number
+  /** Si défini : a des alternatives → click ouvre la popover. */
+  hasAlternatives?: boolean
+  /** Callback quand l'utilisateur clique sur la cellule en mode auto-gen
+   *  ET qu'il y a des alternatives. Le parent ouvre la popover ancrée au rect. */
+  onShowAlternatives?: (rect: DOMRect) => void
+  /** Slot verrouillé : l'algo doit garder l'item actuel à cette position. */
+  locked?: boolean
+  onToggleLock?: () => void
 }) {
-  const itemId = stuff.slots[slotId]
+  // En mode auto-gen, l'item affiché est PROPOSÉ (sauf pour les slots
+  // verrouillés où on garde l'équipé). Hors mode, c'est l'équipé.
+  const equippedId = stuff.slots[slotId]
+  const displayedId = autoGenMode && !locked && proposedItemId !== undefined
+    ? proposedItemId
+    : equippedId
   const item = useLiveQuery(
-    () => (itemId != null ? db.items.get(itemId) : undefined),
-    [itemId],
+    () => (displayedId != null ? db.items.get(displayedId) : undefined),
+    [displayedId],
   )
-  const def = SLOTS.find((s) => s.id === slotId) as StuffSlotDef
-  const isEquipped = itemId != null
+  const slotLabels = useSlotLabels()
+  const slotLabel = slotLabels[slotId] ?? slotId
+  const isEquipped = displayedId != null
   const dim = size === 'md' ? 'h-20 w-20' : 'h-28 w-28'
+
+  // Différence proposition vs équipé → highlight (item changé par l'algo).
+  const isChanged =
+    autoGenMode &&
+    !locked &&
+    proposedItemId !== undefined &&
+    proposedItemId !== equippedId
 
   // Critère d'équipement : si explicitement cassé (niveau trop bas, PA/PM cap
   // dépassé, trop de panoplies actives, slot déjà occupé…), on encadre en rouge.
@@ -1044,38 +1274,101 @@ function SlotSquare({
   const criterionStatus = evaluateCriterion(criterion, criterionContext)
   const criterionFailed = isEquipped && criterionStatus === 'failed'
 
-  const borderCls = criterionFailed
-    ? 'border-2 border-blood-500 bg-blood-900/20 ring-1 ring-blood-500/40 shadow-[0_0_12px_rgba(200,30,60,0.35)]'
-    : isEquipped
-      ? 'border border-gold-700/60 bg-ink-800/70 hover:border-gold-400 hover:shadow-glow'
-      : 'border-2 border-dashed border-arcane-500/25 bg-ink-900/40 hover:border-gold-500/60 hover:bg-ink-800/60'
+  let borderCls: string
+  if (criterionFailed) {
+    borderCls = 'border-2 border-blood-500 bg-blood-900/20 ring-1 ring-blood-500/40 shadow-[0_0_12px_rgba(200,30,60,0.35)]'
+  } else if (locked) {
+    borderCls = 'border-2 border-amber-500/80 bg-amber-900/15 shadow-[0_0_8px_rgba(252,211,77,0.35)]'
+  } else if (isChanged) {
+    borderCls = 'border-2 border-moss-500 bg-moss-900/15 shadow-[0_0_8px_rgba(132,204,153,0.35)]'
+  } else if (isEquipped) {
+    borderCls = 'border border-gold-700/60 bg-ink-800/70 hover:border-gold-400 hover:shadow-glow'
+  } else {
+    borderCls = 'border-2 border-dashed border-arcane-500/25 bg-ink-900/40 hover:border-gold-500/60 hover:bg-ink-800/60'
+  }
+
+  const titleText = locked
+    ? `${slotLabel} — verrouillé (clic droit pour déverrouiller)`
+    : criterionFailed
+      ? `Critère d'équipement non respecté — clic droit pour retirer`
+      : autoGenMode
+        ? `${slotLabel} — clic droit pour verrouiller`
+        : isEquipped
+          ? 'Clic droit pour retirer'
+          : slotLabel
+
+  // Le tooltip affiche le score marginal seulement en mode auto-gen et si
+  // l'item courant est bien l'item proposé (pas un slot verrouillé qui garde
+  // l'équipé original sans score calculé par le solveur).
+  const tooltipExtraScore =
+    autoGenMode && !locked && proposedScore != null && displayedId === proposedItemId
+      ? proposedScore
+      : undefined
 
   return (
-    <ItemHoverCard itemId={itemId ?? null}>
+    <ItemHoverCard itemId={displayedId ?? null} showMaxOnly extraScore={tooltipExtraScore}>
       <button
         type="button"
-        onClick={onPick}
+        onClick={(e) => {
+          // En mode auto-gen avec alternatives → popover. Sinon → picker classique.
+          if (autoGenMode && hasAlternatives && onShowAlternatives) {
+            const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+            onShowAlternatives(rect)
+            return
+          }
+          onPick()
+        }}
         onContextMenu={(e) => {
-          // Clic droit : retire l'item équipé sans ouvrir le menu navigateur.
-          if (!isEquipped) return
           e.preventDefault()
+          if (autoGenMode) {
+            // En mode auto-gen, clic droit → toggle lock.
+            onToggleLock?.()
+            return
+          }
+          // Hors mode auto-gen, clic droit → retire l'item équipé.
+          if (!isEquipped) return
           equipItem(stuff.id, slotId, null)
         }}
-        title={
-          criterionFailed
-            ? `Critère d'équipement non respecté — clic droit pour retirer`
-            : isEquipped
-              ? 'Clic droit pour retirer'
-              : def.label
-        }
-        className={`${dim} shrink-0 rounded-sm overflow-hidden flex items-center justify-center transition-all p-1.5 ${borderCls}`}
+        title={titleText}
+        className={`relative group ${dim} shrink-0 rounded-sm overflow-hidden flex items-center justify-center transition-all p-1.5 ${borderCls}`}
       >
-        {item?.img ? (
-          <img src={item.img} alt={item.name ?? def.label} className="w-full h-full object-contain" />
-        ) : (
-          <span className="text-xs font-mono uppercase tracking-wider text-gold-300/40 text-center leading-tight">
-            {def.label}
+        {/* Indicateur de lock — petit cadenas en haut à droite */}
+        {locked && (
+          <span className="absolute top-0.5 right-0.5 text-[10px] text-amber-300 leading-none pointer-events-none">
+            🔒
           </span>
+        )}
+        {/* Badge score marginal en bas-droite, mode auto-gen seulement */}
+        {tooltipExtraScore != null && (
+          <span
+            className="absolute bottom-0.5 right-0.5 text-[9px] font-mono leading-none px-1 py-0.5 rounded-sm bg-ink-950/85 border border-arcane-500/60 text-arcane-200 tabular-nums pointer-events-none"
+            title={`Score build : ${Math.round(tooltipExtraScore).toLocaleString('fr-FR')}`}
+          >
+            {tooltipExtraScore >= 0 ? '+' : ''}
+            {Math.round(tooltipExtraScore).toLocaleString('fr-FR')}
+          </span>
+        )}
+        {item?.img ? (
+          <img src={item.img} alt={item.name ?? slotLabel} className="w-full h-full object-contain" />
+        ) : (
+          // Recoloré via CSS mask : la silhouette devient un masque, teinte
+          // sombre proche du fond pour lire le placeholder comme un creux, pas
+          // comme un élément "vivant" qui se battrait avec les items équipés.
+          <span
+            role="img"
+            aria-label={slotLabel}
+            className={`${isDofusSlot(slotId) ? 'w-5/6 h-5/6' : 'w-3/4 h-3/4'} bg-ink-900/80 transition-colors group-hover:bg-ink-900`}
+            style={{
+              WebkitMaskImage: `url(${getSlotPlaceholderIcon(slotId)})`,
+              maskImage: `url(${getSlotPlaceholderIcon(slotId)})`,
+              WebkitMaskSize: 'contain',
+              maskSize: 'contain',
+              WebkitMaskRepeat: 'no-repeat',
+              maskRepeat: 'no-repeat',
+              WebkitMaskPosition: 'center',
+              maskPosition: 'center',
+            }}
+          />
         )}
       </button>
     </ItemHoverCard>

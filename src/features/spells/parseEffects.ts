@@ -66,13 +66,36 @@ export interface Aoe {
   degressive: boolean    // true si damageDecreaseStepPercent > 0
 }
 
+/**
+ * Base commune à tous les effets parsés. `effectId` est indispensable pour
+ * que le rendu puisse récupérer le template FR de `effects.description`
+ * (pas de libellés hardcodés côté app).
+ */
+interface BaseParsedEffect {
+  /** ID DofusDB de l'effet — clé pour `effects.description`. */
+  effectId: number
+  /** `diceNum` brut — #1 dans le template. */
+  diceNum: number
+  /** `diceSide` brut — #2 dans le template. */
+  diceSide: number
+  /** `value` brut — #3 dans le template, ou field ref pour états/removeSpellEffects. */
+  value: number
+  target: Target
+  duration: number
+  crit: boolean
+}
+
 export type ParsedEffect =
-  | { kind: 'damage';    element: Element; min: number; max: number; target: Target; aoe: Aoe; crit: boolean }
-  | { kind: 'lifesteal'; element: Element; min: number; max: number; target: Target; aoe: Aoe; crit: boolean }
-  | { kind: 'heal';      min: number; max: number; target: Target; aoe: Aoe; crit: boolean }
-  | { kind: 'pushback' | 'pull'; distance: number; target: Target; aoe: Aoe; crit: boolean }
-  | { kind: 'stealPa' | 'stealPm' | 'givePa' | 'givePm'; amount: number; target: Target; crit: boolean }
-  | { kind: 'custom';    effectId: number; min: number; max: number; target: Target; duration: number; crit: boolean }
+  | (BaseParsedEffect & { kind: 'damage';    element: Element; aoe: Aoe })
+  | (BaseParsedEffect & { kind: 'lifesteal'; element: Element; aoe: Aoe })
+  | (BaseParsedEffect & { kind: 'heal';      aoe: Aoe })
+  | (BaseParsedEffect & { kind: 'pushback' | 'pull'; aoe: Aoe })
+  | (BaseParsedEffect & { kind: 'stealPa' | 'stealPm' | 'givePa' | 'givePm' })
+  // Effets à référence d'entité — l'ID à résoudre vient de `diceNum` OU `value`
+  // selon la famille (cf. ENTITY_REF_EFFECTS). Le libellé "Invoque", "Applique
+  // l'état", etc. vient toujours du template DofusDB via `renderTemplateWithRef`.
+  | (BaseParsedEffect & { kind: 'entityRef'; entityKind: 'monster' | 'spell' | 'state'; entityId: number })
+  | (BaseParsedEffect & { kind: 'custom' })
 
 interface RawEffect {
   effectId?: number
@@ -115,6 +138,60 @@ function parseAoe(zone: RawEffect['zoneDescr']): Aoe {
   }
 }
 
+/**
+ * Familles d'effets qui embarquent un ID d'entité dans un field spécifique
+ * (diceNum ou value), plutôt qu'un range de stat. Vérifié in-game par
+ * l'utilisateur — cf. memory `reference_dofusdb_effect_refs.md`.
+ *
+ * Le libellé textuel (Invoque, Pose un glyphe, Applique l'état…) vient
+ * toujours de `effects.description` côté DofusDB — on n'en hardcode aucun.
+ */
+const ENTITY_REF_EFFECTS: Record<
+  number,
+  { entityKind: 'monster' | 'spell' | 'state'; field: 'diceNum' | 'value' }
+> = {
+  // --- Familles avec template lisible ---
+  // Invocation : diceNum = monster id
+  181:  { entityKind: 'monster', field: 'diceNum' },
+  1008: { entityKind: 'monster', field: 'diceNum' },
+  1011: { entityKind: 'monster', field: 'diceNum' },
+  // "Tue la cible et remplace par l'invocation" : diceNum = monster id
+  405:  { entityKind: 'monster', field: 'diceNum' },
+  2796: { entityKind: 'monster', field: 'diceNum' },
+  // Glyphe (start turn / end turn / aura / plain) : diceNum = spell id
+  401:  { entityKind: 'spell',   field: 'diceNum' },
+  402:  { entityKind: 'spell',   field: 'diceNum' },
+  1091: { entityKind: 'spell',   field: 'diceNum' },
+  1165: { entityKind: 'spell',   field: 'diceNum' },
+  // États : value = state id
+  950:  { entityKind: 'state',   field: 'value' },
+  951:  { entityKind: 'state',   field: 'value' },
+  952:  { entityKind: 'state',   field: 'value' },
+  // Enlève les effets du sort : value = spell id
+  406:  { entityKind: 'spell',   field: 'value' },
+
+  // --- Familles à template "#1" (ou vide) qui rendait l'ID brut ---
+  // Identifiées par scan statistique sur le dump : diceNum de ces effects
+  // matche ≥98% des entrées avec une entrée de la table `spells` → spell ref.
+  792:  { entityKind: 'spell',   field: 'diceNum' },
+  793:  { entityKind: 'spell',   field: 'diceNum' },
+  1017: { entityKind: 'spell',   field: 'diceNum' },
+  1018: { entityKind: 'spell',   field: 'diceNum' },
+  1019: { entityKind: 'spell',   field: 'diceNum' },
+  1160: { entityKind: 'spell',   field: 'diceNum' },
+  2017: { entityKind: 'spell',   field: 'diceNum' },
+  2160: { entityKind: 'spell',   field: 'diceNum' },
+  2792: { entityKind: 'spell',   field: 'diceNum' },
+  2793: { entityKind: 'spell',   field: 'diceNum' },
+  2794: { entityKind: 'spell',   field: 'diceNum' },
+  2960: { entityKind: 'spell',   field: 'diceNum' },
+  // Template vide, value = spell id (92% match)
+  2877: { entityKind: 'spell',   field: 'value' },
+  // Template vide, value = monster id (0 spell match, 67% monster match)
+  3400: { entityKind: 'monster', field: 'value' },
+  3401: { entityKind: 'monster', field: 'value' },
+}
+
 /** Convertit une entrée raw en ParsedEffect, ou null si non-interprétable. */
 function parseOne(raw: RawEffect, crit: boolean): ParsedEffect | null {
   if (raw.visibleInTooltip === false) return null
@@ -123,34 +200,37 @@ function parseOne(raw: RawEffect, crit: boolean): ParsedEffect | null {
 
   const target = parseTarget(raw.targetMask)
   const aoe = parseAoe(raw.zoneDescr)
-  const min = raw.diceNum ?? 0
-  const max = raw.diceSide ?? 0
+  const diceNum = raw.diceNum ?? 0
+  const diceSide = raw.diceSide ?? 0
+  const value = raw.value ?? 0
+  const duration = raw.duration ?? 0
+  const base: BaseParsedEffect = { effectId, diceNum, diceSide, value, target, duration, crit }
 
   const dmg = DAMAGE_MAP[effectId]
   if (dmg) {
-    return { kind: dmg.kind, element: dmg.element, min, max: Math.max(min, max), target, aoe, crit }
+    return { ...base, kind: dmg.kind, element: dmg.element, aoe }
   }
 
   const special = SPECIAL_EFFECTS[effectId]
   if (special === 'heal') {
-    return { kind: 'heal', min, max: Math.max(min, max), target, aoe, crit }
+    return { ...base, kind: 'heal', aoe }
   }
   if (special === 'pushback' || special === 'pull') {
-    return { kind: special, distance: min, target, aoe, crit }
+    return { ...base, kind: special, aoe }
   }
   if (special === 'stealPa' || special === 'stealPm' || special === 'givePa' || special === 'givePm') {
-    return { kind: special, amount: min, target, crit }
+    return { ...base, kind: special }
   }
 
-  return {
-    kind: 'custom',
-    effectId,
-    min,
-    max: Math.max(min, max),
-    target,
-    duration: raw.duration ?? 0,
-    crit,
+  // Effets à référence d'entité — on extrait l'ID selon le field convenu
+  // et on laisse le libellé au rendu (via `effects.description`).
+  const refSpec = ENTITY_REF_EFFECTS[effectId]
+  if (refSpec) {
+    const entityId = refSpec.field === 'value' ? value : diceNum
+    return { ...base, kind: 'entityRef', entityKind: refSpec.entityKind, entityId }
   }
+
+  return { ...base, kind: 'custom' }
 }
 
 export interface ParsedSpellLevel {

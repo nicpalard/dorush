@@ -10,7 +10,7 @@ import {
   computeXpReward,
   formatAmount,
 } from '@/features/achievements/rewardFormulas'
-import { useCharacterLevel } from '@/features/character/settings'
+import { ACHIEVEMENT_REFERENCE_LEVEL } from '@/features/character/settings'
 
 export function AchievementRewards({
   achievementId,
@@ -55,7 +55,7 @@ function RewardRow({
   const itemIds = reward.itemsReward ?? []
   const quantities = reward.itemsQuantityReward ?? []
   const lvl = achievementLevel ?? 1
-  const playerLevel = useCharacterLevel()
+  const playerLevel = ACHIEVEMENT_REFERENCE_LEVEL
 
   const kamas =
     (reward.kamasRatio ?? 0) > 0

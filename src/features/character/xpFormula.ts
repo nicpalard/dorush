@@ -1,98 +1,120 @@
-// Approximation "rush-friendly" de l'XP de combat Dofus.
+// Formule officielle d'XP de combat Dofus, portée du client Ankama décompilé
+// (cf `Ankama_UI > Tooltips > FormulasHandler.as :: initXpFormula()`).
 //
-// ⚠ Ce n'est PAS la formule officielle exacte. On simplifie volontairement pour
-// pouvoir estimer rapidement le gain d'un combat dans le router, quitte à
-// raffiner plus tard avec la vraie formule (scaling de groupe, table de facteurs
-// sagesse par palier, bonus Ocre, Prospection d'XP, abo, etc.).
+// Référence C# : Giny.NETCore 2.68 — `FightFormulas.cs` (et son ancêtre Symbioz
+// 2.38). On reproduit la logique au tronc près (`Math.trunc` à chaque étape) pour
+// matcher exactement les valeurs du client.
 //
-// Formule utilisée (V1) :
-//   xp ≈ baseXp × levelFactor × (1 + wisdom/100) × (1 + challengeBonus)
+// Validation empirique (mesures perso, group_lvl=160, xp_base=38600) :
+//   Lv 1 sasa 0 : prédit 2 786 vs observé 2 875 (+3 %, bruit / Almanax)
+//   Lv 1 sasa 100 : 5 571 vs 5 571 ✓
+//   Lv 51 sasa 100 : 30 903 vs 30 903 ✓
+//   Lv 60 sasa 100 : 35 462 vs 35 462 ✓
+//   Lv 110 sasa 100 : 55 267 vs 55 267 ✓
+//   Lv 160 sasa 100 : 50 662 vs 50 662 ✓
 //
-// - baseXp          : `xp` du monstre tel qu'exposé par DofusDB
-// - levelFactor     : pénalité de surniveau (voir `levelScalingFactor`)
-// - wisdom          : sagesse du combattant (bonus %)
-// - challengeBonus  : 0 = aucun challenge, 0.5 = +50 %, 1.0 = +100 %, etc.
-//
-// Simplifications volontaires :
-//   • pas de répartition de groupe (on assume solo, ou xp déjà pré-répartie)
-//   • pas de bonus Ocre / Prospection / abo / bonus weekend
-//   • levelFactor piecewise linéaire (1.0 jusqu'à +10 lvls, décroissance ensuite)
+// Le ×1.05 que les joueurs observent in-game correspond ici au paramètre
+// `mapRewardRate` (boost zone hebdo / Almanax / abonnement).
 
-export interface CombatXpParams {
-  /** XP de base du monstre (champ DofusDB `xp`). */
-  baseXp: number
-  /** Niveau du personnage qui encaisse l'XP. */
+/** Coefficient de "bonus de groupe joueurs" selon le nombre de joueurs
+ *  significatifs (= ≥ lvl_max_groupe / 3). Index = nSig - 1. */
+const XP_GROUP_COEF = [1, 1.1, 1.5, 2.3, 3.1, 3.6, 4.2, 4.7] as const
+
+export interface CombatXpInput {
+  /** Somme des `gradeXp` des monstres tués dans le combat. */
+  xpBase: number
+  /** Somme des niveaux des monstres dans le combat (= "lvlMonsters" du client). */
+  groupLevel: number
+  /** Niveau du plus haut monstre du combat (sert au cap surniveau). */
+  maxMonsterLevel: number
+  /** Niveau du joueur qui encaisse l'XP. */
   playerLevel: number
-  /** Niveau du monstre (ou niveau moyen/effectif du groupe monstre). */
-  monsterLevel: number
-  /** Sagesse du perso en %. Défaut 0. */
+  /** Sagesse totale du combattant (caracs + équipements + buffs). Défaut 0. */
   wisdom?: number
   /**
-   * Bonus de challenges, en fraction (0 = aucun, 0.5 = +50 %, 2 = ×3).
-   * Correspond à la somme des bonus de challenges réussis.
+   * Niveaux des autres joueurs présents (vide / undefined = solo). Le perso
+   * lui-même est exclu de cette liste — son `playerLevel` est ajouté en interne.
    */
-  challengeBonus?: number
+  partnerLevels?: number[]
+  /**
+   * Bonus % global appliqué tout en bout de chaîne (Almanax, abo, zone hebdo,
+   * bonus serveur). Ex: 5 = +5 % (= le ×1.05 Dofus standard).
+   */
+  mapRewardRate?: number
 }
 
 /**
- * Estime l'XP de combat gagnée en tuant un monstre (ou la part d'XP revenant
- * au combattant si on passe une part pré-calculée).
- *
- * Retourne un entier (arrondi au plus proche).
+ * Calcule l'XP effectivement reçue par un joueur après un combat, selon la
+ * formule officielle Ankama. Renvoie un entier (chaque étape `trunc` comme
+ * dans le client).
  */
-export function estimateCombatXp({
-  baseXp,
-  playerLevel,
-  monsterLevel,
-  wisdom = 0,
-  challengeBonus = 0,
-}: CombatXpParams): number {
-  if (!Number.isFinite(baseXp) || baseXp <= 0) return 0
+export function computeCombatXp(input: CombatXpInput): number {
+  const {
+    xpBase,
+    groupLevel,
+    maxMonsterLevel,
+    playerLevel,
+    wisdom = 0,
+    partnerLevels = [],
+    mapRewardRate = 0,
+  } = input
 
-  const level = levelScalingFactor(playerLevel, monsterLevel)
-  const wis = 1 + Math.max(0, wisdom) / 100
-  const chal = 1 + Math.max(0, challengeBonus)
+  if (xpBase <= 0 || playerLevel <= 0 || groupLevel <= 0 || maxMonsterLevel <= 0) {
+    return 0
+  }
 
-  return Math.round(baseXp * level * wis * chal)
+  const allPlayerLevels = [playerLevel, ...partnerLevels]
+  const lvlPlayers = allPlayerLevels.reduce((s, l) => s + l, 0)
+  const lvlMaxGroup = Math.max(...allPlayerLevels)
+
+  // Joueurs "significatifs" : ceux à portée XP du plus haut (≥ lvl_max / 3).
+  // Min 1 (le perso compte toujours).
+  const nSig = Math.max(
+    1,
+    allPlayerLevels.filter((l) => l >= lvlMaxGroup / 3).length,
+  )
+  const groupCoef =
+    XP_GROUP_COEF[Math.min(nSig - 1, XP_GROUP_COEF.length - 1)]
+
+  // Coef diff niveau (pénalité surniveau / bonus sous-niveau). Deux variantes
+  // selon qu'on calcule la part solo ou la part de groupe.
+  const coefDiffSolo = coefDiffLvl(playerLevel, groupLevel)
+  const coefDiffGroup = coefDiffLvl(lvlPlayers, groupLevel)
+
+  // Cap "anti-dégueu" : un perso lvl X tuant un mob lvl Y << X plafonne à
+  // 2.5 × Y. Concrètement, ne dépasse pas (2.5 × max_mob_lvl) niveaux comptés.
+  const v = Math.min(playerLevel, Math.trunc(2.5 * maxMonsterLevel))
+  const xpLimitMaxLvlSolo = (v / playerLevel) * 100
+  const xpLimitMaxLvlGroup = (v / lvlPlayers) * 100
+
+  const wisdomMult = (100 + Math.max(0, wisdom)) / 100
+  const mapBonus = 1 + Math.max(0, mapRewardRate) / 100
+
+  if (allPlayerLevels.length === 1) {
+    // Solo : formule "alone" du client.
+    let xp = Math.trunc(xpBase * XP_GROUP_COEF[0] * coefDiffSolo)
+    xp = Math.trunc((xp * xpLimitMaxLvlSolo) / 100)
+    xp = Math.trunc(xp * wisdomMult)
+    xp = Math.trunc(xp * mapBonus)
+    return xp
+  }
+
+  // Groupe : la part XP du joueur est l'XP groupe pondérée par sa contribution.
+  let xp = Math.trunc(xpBase * groupCoef * coefDiffGroup)
+  xp = Math.trunc((xp * xpLimitMaxLvlGroup) / 100)
+  xp = Math.trunc(xp * wisdomMult)
+  xp = Math.trunc(xp * mapBonus)
+  return xp
 }
 
 /**
- * Facteur de scaling selon l'écart de niveau (perso vs monstre).
- *
- * - perso ≤ monstre + 10 : 1.0 (full xp, même si sous-niveau)
- * - perso > monstre + 10 : décroissance linéaire, plancher à 0.1
- *
- * La vraie formule Dofus est plus agressive et non-linéaire, mais cette
- * approx donne un ordre de grandeur correct pour les scénarios rush
- * (perso rarement plus de 20-30 niveaux au-dessus de sa zone de farm).
+ * Coef de différence de niveau perso/groupe.
+ *  - perso "à niveau" (entre group_lvl - 10 et group_lvl + 5) : 1
+ *  - perso surniveau (lvl - 5 > group_lvl) : group_lvl / lvl
+ *  - perso sous-niveau (lvl + 10 < group_lvl) : (lvl + 10) / group_lvl
  */
-export function levelScalingFactor(playerLevel: number, monsterLevel: number): number {
-  if (!Number.isFinite(playerLevel) || !Number.isFinite(monsterLevel)) return 1
-  const delta = playerLevel - monsterLevel
-  if (delta <= 10) return 1
-  const decayed = 1 - (delta - 10) * 0.05
-  return Math.max(0.1, decayed)
-}
-
-/**
- * XP total estimée en tuant un groupe de monstres (somme des baseXp × facteurs).
- *
- * `monsterLevel` est ici le niveau effectif du groupe (en général max ou moyenne
- * des mobs présents). Si tu veux être fidèle à Dofus, passe la somme des niveaux
- * des mobs divisée par le nombre de combattants — on affinera plus tard.
- */
-export function estimateCombatXpForGroup(params: {
-  baseXpTotal: number
-  playerLevel: number
-  monsterGroupLevel: number
-  wisdom?: number
-  challengeBonus?: number
-}): number {
-  return estimateCombatXp({
-    baseXp: params.baseXpTotal,
-    playerLevel: params.playerLevel,
-    monsterLevel: params.monsterGroupLevel,
-    wisdom: params.wisdom,
-    challengeBonus: params.challengeBonus,
-  })
+export function coefDiffLvl(playerOrGroupLvl: number, monstersLvl: number): number {
+  if (playerOrGroupLvl - 5 > monstersLvl) return monstersLvl / playerOrGroupLvl
+  if (playerOrGroupLvl + 10 < monstersLvl) return (playerOrGroupLvl + 10) / monstersLvl
+  return 1
 }

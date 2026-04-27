@@ -1,67 +1,80 @@
-// Types partagés par l'optimiseur de stuff.
+// Types du protocole worker ↔ main pour le solveur de stuff.
 //
-// Un ScoreConfig décrit une fonction de score linéaire : Σ weight_i × bonus[charId_i].
-// C'est volontairement générique — les presets (damage, tank, soutien…) se
-// contentent de fournir des poids différents.
+// Itération 1 : protocole minimal compatible avec greedy puis hill climb.
+// Conçu pour la visualisation : `progress` peut être posté à chaque étape
+// (placement d'un slot, swap), `done` porte la faisabilité explicite.
 
 import type { StuffSlotId } from '@/features/stuffs/slots'
 
-export interface ScoreConfig {
-  /** Poids par characteristic DofusDB id. Les charIds absents valent 0. */
-  weights: Record<number, number>
-  /** Libellé humain pour l'UI. */
-  label?: string
-}
-
-export interface OptimizeConstraints {
-  /** Niveau max des items candidats (borne supérieure). */
-  maxLevel: number
-  /** PA/PM/PO minimum exigés — rejette les stuffs qui n'atteignent pas la cible. */
-  minPa?: number
-  minPm?: number
-  minPo?: number
-  /**
-   * Slots à conserver tels quels. Le solveur ne touche pas à ces slots et
-   * prend en compte leurs bonus dans le score.
-   */
-  lockedSlots?: StuffSlotId[]
-  /**
-   * Taille de beam (top-K items par slot conservés après filtrage Pareto).
-   * Plus c'est grand, plus c'est exhaustif — mais plus c'est lent.
-   * Default 30.
-   */
-  beamPerSlot?: number
-  /**
-   * Budget temps en ms. L'algo s'arrête et retourne la meilleure solution
-   * trouvée quand dépassé. 0 = illimité. Default 0.
-   */
-  timeBudgetMs?: number
-}
-
-/**
- * Une solution partielle ou complète : map slot → itemId.
- */
+/** Affectation slot → itemId. Slots vides = clé absente. */
 export type SolutionSlots = Partial<Record<StuffSlotId, number>>
 
-export interface OptimizeProgress {
+/** Vecteur de bonus agrégés par charId DofusDB. */
+export type BonusVector = Record<number, number>
+
+/** Une alternative considérée pour un slot — pas retenue mais conservée
+ *  dans le top-K pour l'inspection / le swap manuel par l'utilisateur. */
+export interface SlotAlternative {
+  itemId: number
+  /** Score marginal qu'aurait apporté cet item en l'état (au moment de
+   *  l'évaluation du slot, contexte = items placés avant). */
+  score: number
+}
+
+/** Score marginal d'un item dans son slot — la contribution apportée au
+ *  score total du build au moment où il a été placé. Sert à afficher un
+ *  badge sur chaque cellule + une ligne dans le tooltip.
+ *
+ *  `alternatives` contient le top-K des candidats considérés pour CE slot
+ *  triés par score décroissant. L'item placé est en première position
+ *  (= il a le score le plus élevé). Sert au panneau d'inspection / swap
+ *  manuel côté UI. */
+export interface SlotScore {
+  itemId: number
+  score: number
+  alternatives?: SlotAlternative[]
+}
+
+/** Map slot → score marginal de l'item placé. */
+export type SlotScores = Partial<Record<StuffSlotId, SlotScore>>
+
+/** Émis une fois au démarrage : taille du pool par slot après filtrage.
+ *  Sert à l'UI pour afficher "X candidats considérés sur le slot Y". */
+export interface SolverInit {
+  kind: 'init'
+  poolSizeBySlot: Partial<Record<StuffSlotId, number>>
+}
+
+/** Émis périodiquement pendant le run — dernière "meilleure solution" connue.
+ *  L'UI met à jour la grille des slots et le score live. */
+export interface SolverProgress {
   kind: 'progress'
-  /** Nombre de nœuds B&B explorés. */
-  nodes: number
-  /** Meilleur score trouvé jusque-là. */
-  bestScore: number
   bestSlots: SolutionSlots
-  /** ms écoulées. */
+  bestScore: number
+  /** Compteur d'étapes (placements pour greedy, swaps pour hill climb).
+   *  Pas un nombre de "nœuds" comme l'ancien B&B — c'est le nombre d'opérations
+   *  unitaires du nouveau solveur. */
+  iteration: number
   elapsedMs: number
+  /** Score marginal par slot : "combien cet item a apporté au score". */
+  byslot?: SlotScores
 }
 
-export interface OptimizeDone {
+/** Émis une fois en fin de run. `feasible: false` si les hard mins ne sont
+ *  pas atteints — l'UI affiche `reason` au lieu du résultat. */
+export interface SolverDone {
   kind: 'done'
-  bestScore: number
+  feasible: boolean
+  /** Renseigné quand `feasible: false` — message lisible (ex: "PA insuffisant : 11 < 12 (max possible avec ce pool)"). */
+  reason?: string
   bestSlots: SolutionSlots
-  nodes: number
+  bestScore: number
+  iteration: number
   elapsedMs: number
-  /** True si on a atteint la borne de temps et arrêté sans épuiser l'arbre. */
-  timedOut: boolean
+  /** True si le solveur a été stoppé (terminate ou time budget). */
+  cancelled?: boolean
+  /** Score marginal par slot — même chose que dans `progress`, version finale. */
+  byslot?: SlotScores
 }
 
-export type OptimizeMessage = OptimizeProgress | OptimizeDone
+export type SolverMsg = SolverInit | SolverProgress | SolverDone

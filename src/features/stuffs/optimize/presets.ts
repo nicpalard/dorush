@@ -1,11 +1,13 @@
-// Presets de scoring prêts à l'emploi.
+// Bibliothèque de presets pour l'auto-générateur de stuff.
 //
-// Un preset = un ScoreConfig (Record<charId, weight>) construit depuis un
-// contexte utilisateur (éléments visés, axe de dommages…). Les charIds suivent
-// DofusDB et sont dupliqués dans StuffDetailPage (objet CHAR). On garde cette
-// source de vérité ici pour éviter une dépendance circulaire avec la page.
+// Chaque preset = une factory qui pond un `byChar: Record<charId, CharParam>`
+// que l'utilisateur peut ensuite ajuster slider par slider. Les presets ne
+// portent PAS de hard mins par défaut — ces derniers sont des choix utilisateur
+// (un build "Dommages Feu" ne devrait pas imposer 12 PA s'il sert à un mage
+// qui jouera 7 PA, par exemple). L'UI propose un bloc "shortcuts mins" séparé
+// (12/6/6, +200 sasa…) que le user active à la main.
 
-import type { ScoreConfig } from './types'
+import type { CharParam } from './params'
 
 export type DamageElement = 'earth' | 'fire' | 'water' | 'air' | 'neutral'
 export type DamageAxis = 'melee' | 'distance' | 'spell' | 'weapon' | 'all'
@@ -16,74 +18,139 @@ const ELEMENT_CHARS: Record<DamageElement, { stat?: number; dmgFlat: number }> =
   water:   { stat: 13, dmgFlat: 90 },  // chance → dmgEau
   air:     { stat: 14, dmgFlat: 91 },  // agi → dmgAir
   fire:    { stat: 15, dmgFlat: 89 },  // intel → dmgFeu
-  neutral: { dmgFlat: 92 },            // pas de stat dédiée (souvent force)
+  neutral: { dmgFlat: 92 },
 }
 
-export interface DamagePresetConfig {
-  /** Éléments considérés comme "principaux". Au moins un. */
-  elements: DamageElement[]
-  /** Axe de dommages privilégié. */
-  axis: DamageAxis
-  /** Inclure les dommages critiques flat (charId 86) dans le score. Default true. */
-  includeCritical?: boolean
-  /** Poids pour CC% (charId 18). Default 2. */
-  critWeight?: number
+const AXIS_CHAR: Record<DamageAxis, number | null> = {
+  melee:    125,
+  distance: 120,
+  spell:    123,
+  weapon:   122,
+  all:      null,
+}
+
+/** Helper : ajoute un poids à une entrée byChar (cumule avec l'existant). */
+function addWeight(
+  out: Record<number, CharParam>,
+  charId: number,
+  weight: number,
+): void {
+  const cur = out[charId] ?? {}
+  out[charId] = { ...cur, weight: (cur.weight ?? 0) + weight }
 }
 
 /**
- * Preset "Dommages" — score linéaire approximant la puissance offensive.
+ * Preset paramétrique "Dommages" : maximise la puissance offensive sur un
+ * (ou plusieurs) éléments + un axe de dégâts.
  *
- * Philosophie :
- *   - Stats élémentaires (force/chance/agi/intel) des éléments sélectionnés comptent 1:1
- *   - Dommages flat élém (88-92) comptent 5:1 (valeur finale très amplifiée par la stat)
- *   - Puissance (25) compte 2:1 (équivalent ~2 stats élém)
- *   - "Dommages" génériques (16) comptent 5 × nb_éléments_sélectionnés (s'applique à chaque élément)
- *   - Dmg% de l'axe choisi (122/125/120/123) compte 3:1
- *   - CC% (18) compte critWeight (défaut 2) — approx multiplicateur ×1.5 sur les CC
- *   - Dmg crit flat (86) compte 3:1 si includeCritical
- *
- * Pas prétendu optimal — c'est une heuristique raisonnable qui trie correctement
- * des dizaines de milliers de combinaisons. Les poids sont tunables depuis l'UI.
+ * Heuristique de poids :
+ *   - Stats élém (force/chance/agi/intel) = 1 par élément ciblé
+ *   - Dommages flat élém (88-92) = 5 par élément (très amplifié par la stat)
+ *   - Puissance (25) = 1 × nb d'éléments (multiplicatif sur chaque carac)
+ *   - Dommages génériques (16) = 5 × nb d'éléments
+ *   - Dmg% axe = 3
+ *   - CC% (18) = 2
+ *   - Dmg crit flat (86) = 3
  */
-export function buildDamagePreset(cfg: DamagePresetConfig): ScoreConfig {
-  const weights: Record<number, number> = {}
-  const elts: DamageElement[] = cfg.elements.length > 0 ? cfg.elements : ['earth']
-  const axisChar = axisCharId(cfg.axis)
-
+export function buildDamageByChar(opts: {
+  elements: DamageElement[]
+  axis: DamageAxis
+  /** Poids du CC%. Default 2. */
+  critWeight?: number
+  /** Inclure le dmg crit flat. Default true. */
+  includeCritical?: boolean
+}): Record<number, CharParam> {
+  const out: Record<number, CharParam> = {}
+  const elts = opts.elements.length > 0 ? opts.elements : ['earth' as const]
   for (const el of elts) {
     const m = ELEMENT_CHARS[el]
-    if (m.stat != null) weights[m.stat] = (weights[m.stat] ?? 0) + 1
-    weights[m.dmgFlat] = (weights[m.dmgFlat] ?? 0) + 5
+    if (m.stat != null) addWeight(out, m.stat, 1)
+    addWeight(out, m.dmgFlat, 5)
   }
-  // Puissance (25) : +1 dans CHAQUE carac élémentaire → poids = nb d'éléments
-  // sélectionnés. Indifférent à côté d'une stat élémentaire en mono, mais
-  // devient très fort en multi-élém.
-  weights[25] = (weights[25] ?? 0) + elts.length
-  // Dommages génériques (16) s'ajoutent à chaque élément — bénéfice multiplié.
-  weights[16] = (weights[16] ?? 0) + 5 * elts.length
-  // Dmg% axe.
-  if (axisChar != null) {
-    weights[axisChar] = (weights[axisChar] ?? 0) + 3
+  addWeight(out, 25, elts.length)         // Puissance
+  addWeight(out, 16, 5 * elts.length)     // Dommages génériques
+  const ax = AXIS_CHAR[opts.axis]
+  if (ax != null) addWeight(out, ax, 3)
+  addWeight(out, 18, opts.critWeight ?? 2) // CC%
+  if (opts.includeCritical !== false) {
+    addWeight(out, 86, 3)                  // Dmg crit flat
   }
-  // CC%.
-  weights[18] = (weights[18] ?? 0) + (cfg.critWeight ?? 2)
-  // Dmg crit flat.
-  if (cfg.includeCritical !== false) {
-    weights[86] = (weights[86] ?? 0) + 3
-  }
-
-  return {
-    weights,
-    label: `Dommages (${elts.join('/')}, ${cfg.axis})`,
-  }
+  return out
 }
 
-function axisCharId(axis: DamageAxis): number | null {
-  switch (axis) {
-    case 'melee':    return 125
-    case 'distance': return 120
-    case 'spell':    return 123
-    case 'weapon':   return 122
-    case 'all':      return null
-  }
+/**
+ * Preset "Tank" : maximise la survie. Vita + résistances % et fixes.
+ * Ignore complètement les stats offensives.
+ */
+export function buildTankByChar(): Record<number, CharParam> {
+  const out: Record<number, CharParam> = {}
+  addWeight(out, 11, 0.5)  // Vitalité (poids modéré : 1 PV ≪ 1 stat élém)
+  // Résistances % par élément (charIds DofusDB)
+  addWeight(out, 33, 3)    // Res % Terre
+  addWeight(out, 34, 3)    // Res % Feu
+  addWeight(out, 35, 3)    // Res % Eau
+  addWeight(out, 36, 3)    // Res % Air
+  addWeight(out, 37, 2)    // Res % Neutre
+  // Résistances flat — TODO ajuster les charIds après sync (cf. db.characteristics)
+  return out
 }
+
+/**
+ * Preset "Sasa" : maximise la sagesse pour le farm d'XP.
+ * Pas de hard min — le user peut ajouter un min à la main.
+ */
+export function buildWisdomByChar(): Record<number, CharParam> {
+  const out: Record<number, CharParam> = {}
+  addWeight(out, 12, 5) // Sagesse
+  return out
+}
+
+/**
+ * Preset "Initiative" : maximise l'initiative pour jouer en premier.
+ */
+export function buildInitiativeByChar(): Record<number, CharParam> {
+  const out: Record<number, CharParam> = {}
+  addWeight(out, 44, 5)  // Initiative (charId DofusDB ; à confirmer)
+  return out
+}
+
+/**
+ * Catalogue de presets non-paramétriques. Le preset "Dommages" est traité à
+ * part car il a sa config (éléments + axe).
+ */
+export interface PresetEntry {
+  id: string
+  label: string
+  description: string
+  /** Si défini, c'est un preset PARAMÉTRIQUE — l'UI rend son sub-form
+   *  avant le bouton "Appliquer le preset". */
+  parametric?: 'damage'
+  build?: () => Record<number, CharParam>
+}
+
+export const PRESETS: readonly PresetEntry[] = [
+  {
+    id: 'damage',
+    label: 'Dommages',
+    description: 'Maximise la puissance offensive sur des éléments et un axe.',
+    parametric: 'damage',
+  },
+  {
+    id: 'tank',
+    label: 'Tank',
+    description: 'Vie + résistances % toutes écoles.',
+    build: buildTankByChar,
+  },
+  {
+    id: 'wisdom',
+    label: 'Sasa farming',
+    description: 'Maximise la sagesse pour le farm XP.',
+    build: buildWisdomByChar,
+  },
+  {
+    id: 'initiative',
+    label: 'Initiative',
+    description: 'Le plus haut total d\'initiative possible.',
+    build: buildInitiativeByChar,
+  },
+] as const

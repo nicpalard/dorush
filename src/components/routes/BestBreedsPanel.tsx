@@ -6,6 +6,7 @@ import type { Stuff } from '@/db/schema'
 import { useBestBreedsForStuff } from '@/features/spells/hooks'
 import type { Element } from '@/features/spells/parseEffects'
 import { BreedComboTooltip } from './BreedComboTooltip'
+import { spellElementToKey, useElementLabels } from '@/features/elements/labels'
 
 const ELEMENT_COLOR: Record<Element, string> = {
   fire:    'text-[#e07a4a]',
@@ -13,10 +14,6 @@ const ELEMENT_COLOR: Record<Element, string> = {
   water:   'text-[#4fa8d8]',
   air:     'text-[#7ecf9c]',
   neutral: 'text-white/70',
-}
-
-const ELEMENT_LABEL: Record<Element, string> = {
-  fire: 'Feu', earth: 'Terre', water: 'Eau', air: 'Air', neutral: 'Neutre',
 }
 
 function fmt(n: number): string {
@@ -34,6 +31,7 @@ interface Props {
 export function BestBreedsPanel({ stuff, currentBreedId, topN = 5 }: Props) {
   const rows = useBestBreedsForStuff(stuff, topN + 1)
   const filtered = rows.filter((r) => r.breed.id !== currentBreedId).slice(0, topN)
+  const elementLabels = useElementLabels()
 
   if (filtered.length === 0) {
     return (
@@ -77,7 +75,7 @@ export function BestBreedsPanel({ stuff, currentBreedId, topN = 5 }: Props) {
                     title={`Combo PA ${combo.paUsed}/${combo.paPool}`}
                   >
                     {leadSpell && <span className="truncate">{leadSpell.name}</span>}
-                    <span className={ELEMENT_COLOR[el]}>{ELEMENT_LABEL[el]}</span>
+                    <span className={ELEMENT_COLOR[el]}>{elementLabels[spellElementToKey(el)]}</span>
                   </div>
                 </div>
                 <div className="text-right shrink-0">

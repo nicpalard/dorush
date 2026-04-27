@@ -1,8 +1,9 @@
-import { useState, useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { db, type Monster, type MonsterRace } from '@/db/schema'
+import { db, type Monster } from '@/db/schema'
 import { RawButton } from '@/components/debug/RawButton'
+import { MonsterCardContent } from '@/components/monsters/MonsterTooltip'
 
 export function BestiaryPage() {
   const [query, setQuery] = useState('')
@@ -14,12 +15,6 @@ export function BestiaryPage() {
     async () => db.monsters.orderBy('name').toArray(),
     [],
     [],
-  )
-
-  const races = useLiveQuery(async () => db.monsterRaces.toArray(), [], [])
-  const racesById = useMemo(
-    () => new Map((races ?? []).map((r) => [r.id, r])),
-    [races],
   )
 
   const filtered = useMemo(() => {
@@ -80,9 +75,9 @@ export function BestiaryPage() {
       {totalCount === 0 ? (
         <EmptyState />
       ) : (
-        <div className="grid gap-3 grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+        <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
           {filtered.map((m) => (
-            <MonsterCard key={m.id} monster={m} race={m.raceId ? racesById.get(m.raceId) : undefined} />
+            <MonsterCard key={m.id} monster={m} />
           ))}
         </div>
       )}
@@ -93,52 +88,20 @@ export function BestiaryPage() {
   )
 }
 
-function MonsterCard({ monster, race }: { monster: Monster; race?: MonsterRace }) {
-  const levelLabel =
-    monster.levelMin != null && monster.levelMax != null
-      ? monster.levelMin === monster.levelMax
-        ? `Lv ${monster.levelMin}`
-        : `Lv ${monster.levelMin}-${monster.levelMax}`
-      : null
-
+function MonsterCard({ monster }: { monster: Monster }) {
   return (
     <Link
       to={`/bestiary/${monster.id}`}
-      className="panel-parchment group p-3 hover:shadow-glow transition-shadow relative"
+      className="panel-parchment relative block overflow-hidden hover:shadow-glow transition-shadow"
     >
       <RawButton
         title={monster.name ?? `Monstre #${monster.id}`}
         subtitle={`monster #${monster.id}`}
         data={monster}
         size="xs"
-        className="absolute top-1.5 right-1.5 z-10"
+        className="absolute bottom-1.5 right-1.5 z-30"
       />
-      <div className="aspect-square rounded-sm overflow-hidden bg-ink-800 border border-arcane-500/30 flex items-center justify-center">
-        {monster.img ? (
-          <img
-            src={monster.img}
-            alt={monster.name}
-            className="h-full w-full object-contain group-hover:scale-105 transition-transform"
-            loading="lazy"
-          />
-        ) : (
-          <div className="text-4xl opacity-30">🐾</div>
-        )}
-      </div>
-      <div className="mt-2 min-h-[3rem]">
-        <div className="font-display text-sm text-white truncate">{monster.name ?? `#${monster.id}`}</div>
-        <div className="flex items-center gap-1.5 mt-1 flex-wrap">
-          {levelLabel && <span className="chip">{levelLabel}</span>}
-          {monster.isBoss && (
-            <span className="chip border-blood-500/60 text-blood-400">BOSS</span>
-          )}
-          {race?.name && !monster.isBoss && (
-            <span className="chip border-arcane-500/60 text-arcane-400 truncate max-w-[140px]">
-              {race.name}
-            </span>
-          )}
-        </div>
-      </div>
+      <MonsterCardContent monster={monster} showRace showBadges />
     </Link>
   )
 }

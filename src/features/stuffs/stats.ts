@@ -262,3 +262,69 @@ export function clampBase(n: number): number {
   if (!Number.isFinite(n) || n <= 0) return 0
   return Math.floor(n)
 }
+
+// ==========================================================================
+// Inverse des coûts : combien de stat on peut s'offrir avec un budget donné.
+// Utilisé pour clamper automatiquement une saisie qui dépasse le budget
+// disponible au niveau visé (plutôt que de laisser l'utilisateur saisir un
+// nombre invalide qui rend le total incohérent).
+// ==========================================================================
+
+/**
+ * Maximum de stat "standard" (Force/Chance/Intel/Agi) achetable avec un
+ * budget donné, en respectant les paliers (1:1 de 1 à 100, 1:2 de 101 à 200…).
+ * Greedy tier par tier : on remplit chaque palier de 100 tant qu'on peut
+ * payer la tranche complète, puis on consomme la fraction du palier en cours.
+ *
+ * Inversement consistant avec `costForStandardStat` : pour tout `target`,
+ * `maxStandardStatAchievable(costForStandardStat(target)) === target`.
+ */
+export function maxStandardStatAchievable(budget: number): number {
+  if (!Number.isFinite(budget) || budget <= 0) return 0
+  let remaining = Math.floor(budget)
+  let stat = 0
+  let rate = 1
+  while (remaining > 0) {
+    const fullTierCost = 100 * rate
+    if (remaining >= fullTierCost) {
+      stat += 100
+      remaining -= fullTierCost
+      rate += 1
+    } else {
+      stat += Math.floor(remaining / rate)
+      remaining = 0
+    }
+  }
+  return stat
+}
+
+/**
+ * Maximum d'une stat (toute `CharaKey`) achetable avec un budget donné.
+ * Vitalité 1:1, Sagesse 3:1, les 4 élémentaires via paliers.
+ */
+export function maxStatAchievable(key: CharaKey, budget: number): number {
+  if (!Number.isFinite(budget) || budget <= 0) return 0
+  switch (key) {
+    case 'vitality':
+      return Math.max(0, Math.floor(budget))
+    case 'wisdom':
+      return Math.max(0, Math.floor(budget / 3))
+    default:
+      return maxStandardStatAchievable(budget)
+  }
+}
+
+/**
+ * Points dépensés dans `base` sur toutes les stats SAUF `exclude`. Utile
+ * pour calculer "de combien je dispose encore pour cette stat précise".
+ */
+export function pointsSpentExcluding(
+  base: StuffBaseStats | undefined,
+  exclude: CharaKey,
+): number {
+  const keys: CharaKey[] = ['vitality', 'strength', 'chance', 'intelligence', 'agility', 'wisdom']
+  return keys.reduce(
+    (acc, k) => (k === exclude ? acc : acc + costForStat(k, base?.[k] ?? 0)),
+    0,
+  )
+}

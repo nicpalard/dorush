@@ -28,7 +28,6 @@ export type StuffSlotId =
 
 export interface StuffSlotDef {
   id: StuffSlotId
-  label: string
   /** Regroupement visuel pour l'UI (main équipement vs. dofus/trophées). */
   group: 'gear' | 'dofus'
   /**
@@ -36,6 +35,10 @@ export interface StuffSlotDef {
    * Plusieurs slots peuvent partager le même superTypeId : ring1/ring2 = 3,
    * les 6 slots de dofus = 13. C'est justement pour ça qu'on n'identifie pas
    * nos slots via superTypeId en base — on garde des IDs applicatifs distincts.
+   *
+   * Le libellé affiché ("Anneau 1", "Dofus", …) n'est PAS stocké ici — il est
+   * résolu via `useSlotLabels()` depuis la table locale `itemSuperTypes`
+   * (cf. règle "zéro hardcoding").
    */
   acceptedSuperTypeId: number
 }
@@ -46,25 +49,57 @@ export interface StuffSlotDef {
  *   10=Chapeau · 11=Cape · 12=Familier · 13=Dofus/Trophée/Prysmaradite
  */
 export const SLOTS: readonly StuffSlotDef[] = [
-  { id: 'hat',    label: 'Chapeau',   group: 'gear',  acceptedSuperTypeId: 10 },
-  { id: 'cape',   label: 'Cape',      group: 'gear',  acceptedSuperTypeId: 11 },
-  { id: 'amulet', label: 'Amulette',  group: 'gear',  acceptedSuperTypeId: 1  },
-  { id: 'ring1',  label: 'Anneau 1',  group: 'gear',  acceptedSuperTypeId: 3  },
-  { id: 'ring2',  label: 'Anneau 2',  group: 'gear',  acceptedSuperTypeId: 3  },
-  { id: 'belt',   label: 'Ceinture',  group: 'gear',  acceptedSuperTypeId: 4  },
-  { id: 'boots',  label: 'Bottes',    group: 'gear',  acceptedSuperTypeId: 5  },
-  { id: 'weapon', label: 'Arme',      group: 'gear',  acceptedSuperTypeId: 2  },
-  { id: 'shield', label: 'Bouclier',  group: 'gear',  acceptedSuperTypeId: 7  },
-  { id: 'pet',    label: 'Familier',  group: 'gear',  acceptedSuperTypeId: 12 },
-  { id: 'dofus1', label: 'Dofus 1',   group: 'dofus', acceptedSuperTypeId: 13 },
-  { id: 'dofus2', label: 'Dofus 2',   group: 'dofus', acceptedSuperTypeId: 13 },
-  { id: 'dofus3', label: 'Dofus 3',   group: 'dofus', acceptedSuperTypeId: 13 },
-  { id: 'dofus4', label: 'Dofus 4',   group: 'dofus', acceptedSuperTypeId: 13 },
-  { id: 'dofus5', label: 'Dofus 5',   group: 'dofus', acceptedSuperTypeId: 13 },
-  { id: 'dofus6', label: 'Dofus 6',   group: 'dofus', acceptedSuperTypeId: 13 },
+  { id: 'hat',    group: 'gear',  acceptedSuperTypeId: 10 },
+  { id: 'cape',   group: 'gear',  acceptedSuperTypeId: 11 },
+  { id: 'amulet', group: 'gear',  acceptedSuperTypeId: 1  },
+  { id: 'ring1',  group: 'gear',  acceptedSuperTypeId: 3  },
+  { id: 'ring2',  group: 'gear',  acceptedSuperTypeId: 3  },
+  { id: 'belt',   group: 'gear',  acceptedSuperTypeId: 4  },
+  { id: 'boots',  group: 'gear',  acceptedSuperTypeId: 5  },
+  { id: 'weapon', group: 'gear',  acceptedSuperTypeId: 2  },
+  { id: 'shield', group: 'gear',  acceptedSuperTypeId: 7  },
+  { id: 'pet',    group: 'gear',  acceptedSuperTypeId: 12 },
+  { id: 'dofus1', group: 'dofus', acceptedSuperTypeId: 13 },
+  { id: 'dofus2', group: 'dofus', acceptedSuperTypeId: 13 },
+  { id: 'dofus3', group: 'dofus', acceptedSuperTypeId: 13 },
+  { id: 'dofus4', group: 'dofus', acceptedSuperTypeId: 13 },
+  { id: 'dofus5', group: 'dofus', acceptedSuperTypeId: 13 },
+  { id: 'dofus6', group: 'dofus', acceptedSuperTypeId: 13 },
 ] as const
 
 export const SLOT_IDS: readonly StuffSlotId[] = SLOTS.map((s) => s.id)
+
+/** IDs des 6 slots Dofus/Trophée/Prysmaradite (group: 'dofus'). */
+export const DOFUS_SLOT_IDS: readonly StuffSlotId[] = SLOTS.filter(
+  (s) => s.group === 'dofus',
+).map((s) => s.id)
+
+/**
+ * `true` si le slot appartient au groupe "Dofus" (slots 9-14 côté jeu). C'est
+ * là que s'applique la règle d'unicité : un même Dofus/Trophée ne peut
+ * occuper qu'un seul slot à la fois.
+ */
+export function isDofusSlot(id: StuffSlotId): boolean {
+  return DOFUS_SLOT_IDS.includes(id)
+}
+
+/**
+ * IDs des deux slots d'anneaux. Règle Dofus : on peut équiper deux fois le
+ * même anneau SAUF s'il est membre d'une panoplie (itemSetId > 0) — un
+ * panoplie-ring compte comme "unique", comme les Dofus.
+ */
+export const RING_SLOT_IDS: readonly StuffSlotId[] = ['ring1', 'ring2']
+
+export function isRingSlot(id: StuffSlotId): boolean {
+  return id === 'ring1' || id === 'ring2'
+}
+
+/** L'autre slot d'anneau (ring1 ↔ ring2), pour la détection de doublon. */
+export function otherRingSlot(id: StuffSlotId): StuffSlotId | null {
+  if (id === 'ring1') return 'ring2'
+  if (id === 'ring2') return 'ring1'
+  return null
+}
 
 export function getSlotDef(id: StuffSlotId): StuffSlotDef | undefined {
   return SLOTS.find((s) => s.id === id)

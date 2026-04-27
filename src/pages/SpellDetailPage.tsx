@@ -5,16 +5,22 @@ import { db, type SpellLevel } from '@/db/schema'
 import { useSpell, useSpellLevels } from '@/features/resolvers/hooks'
 import { getCharacteristicIcon } from '@/assets/icons/characteristics'
 import { RawButton } from '@/components/debug/RawButton'
-import { useCharacterLevel } from '@/features/character/settings'
 import { parseSpellLevel, type ParsedEffect } from '@/features/spells/parseEffects'
 import { renderEffectTemplate } from '@/features/items/effects'
+import { shapeFromLetter, shapeLabel } from '@/features/zones/zones'
+import { ZoneIcon } from '@/components/ui/ZoneIcon'
+import { Tooltip } from '@/components/ui/Tooltip'
+import { getElementIcon, PUSH_DAMAGE_ICON, type ElementKey } from '@/assets/icons/elements'
+import { useReadableCriterion } from '@/features/criterions/useReadableCriterion'
+import { ReadableCriterion } from '@/components/debug/ReadableCriterion'
 
 export function SpellDetailPage() {
   const { id } = useParams()
   const spellId = id ? Number(id) : NaN
   const spell = useSpell(Number.isFinite(spellId) ? spellId : undefined)
   const levels = useSpellLevels(Number.isFinite(spellId) ? spellId : undefined)
-  const playerLevel = useCharacterLevel()
+  // Vue détail au niveau max (200) — pas de gating perso, on montre tout.
+  const playerLevel = 200
 
   const effectsRef = useLiveQuery(() => db.effects.toArray(), [], [])
   const charsRef = useLiveQuery(() => db.characteristics.toArray(), [], [])
@@ -203,61 +209,89 @@ function SpellLevelCard({
           : 'border-arcane-500/30 bg-ink-800/40'
       } ${locked ? 'opacity-50' : ''}`}
     >
-      <div className="flex items-center justify-between gap-3 flex-wrap mb-3">
-        <div className="flex items-center gap-3">
-          <div className="font-display uppercase tracking-wider text-gold-300">
-            Grade {level.grade ?? '—'}
-          </div>
-          {minPlayerLevel > 0 && (
-            <span
-              className={`chip ${
-                locked ? 'border-blood-500/60 text-blood-400' : 'border-arcane-500/40 text-white/60'
-              }`}
-              title={locked ? 'Non débloqué au niveau actuel' : 'Débloqué'}
-            >
-              Lv {minPlayerLevel}
-            </span>
-          )}
-          {level.statesCriterion && (
-            <span
-              className="chip border-arcane-500/40 text-arcane-300 font-mono"
-              title="États requis pour lancer ce grade"
-            >
-              {level.statesCriterion}
-            </span>
-          )}
+      {/* Entête : grade + niveau requis + critères d'état (chips à gauche). */}
+      <div className="flex items-center gap-3 flex-wrap mb-3">
+        <div className="font-display uppercase tracking-wider text-gold-300">
+          Grade {level.grade ?? '—'}
         </div>
-        <div className="flex gap-1.5 flex-wrap">
-          {level.apCost != null && (
-            <Stat label="PA" value={level.apCost} tone="gold" />
-          )}
-          <Stat
+        {minPlayerLevel > 0 && (
+          <span
+            className={`chip ${
+              locked ? 'border-blood-500/60 text-blood-400' : 'border-arcane-500/40 text-white/60'
+            }`}
+            title={locked ? 'Non débloqué au niveau actuel' : 'Débloqué'}
+          >
+            Lv {minPlayerLevel}
+          </span>
+        )}
+        {level.statesCriterion && (
+          <StatesCriterionChip criterion={level.statesCriterion} />
+        )}
+      </div>
+
+      {/* Stats principales : icône + label + valeur, cohérent avec ItemTooltip. */}
+      <div className="rounded-sm border border-arcane-500/25 bg-ink-800/40 p-2.5 mb-3">
+        <div className="flex items-center gap-x-4 gap-y-2 flex-wrap">
+          <SpellStatChip
+            label="Coût"
+            icon={getCharacteristicIcon(1)}
+            iconLabel="PA"
+            value={level.apCost}
+          />
+          <SpellStatChip
             label="Portée"
+            icon={getCharacteristicIcon(19)}
+            iconLabel="PO"
             value={
               level.minRange != null && level.range != null
                 ? level.minRange === level.range
                   ? String(level.minRange)
                   : `${level.minRange}-${level.range}`
-                : '—'
+                : undefined
             }
           />
           {level.criticalHitProbability != null && level.criticalHitProbability > 0 && (
-            <Stat label="CC" value={`${level.criticalHitProbability}%`} tone="blood" />
+            <SpellStatChip
+              label="Crit."
+              icon={getCharacteristicIcon(18)}
+              iconLabel="Critique"
+              value={`${level.criticalHitProbability}%`}
+            />
           )}
           {level.maxCastPerTurn != null && level.maxCastPerTurn > 0 && (
-            <Stat label="/ tour" value={level.maxCastPerTurn} />
+            <SpellStatChip
+              label="Utilisation"
+              iconLabel="Utilisations par tour"
+              value={`${level.maxCastPerTurn}× / tour`}
+            />
           )}
           {level.maxCastPerTarget != null && level.maxCastPerTarget > 0 && (
-            <Stat label="/ cible" value={level.maxCastPerTarget} />
+            <SpellStatChip
+              label="Par cible"
+              iconLabel="Utilisations par cible"
+              value={`${level.maxCastPerTarget}×`}
+            />
           )}
           {level.globalCooldown != null && level.globalCooldown > 0 && (
-            <Stat label="CD" value={level.globalCooldown} />
+            <SpellStatChip
+              label="CD"
+              iconLabel="Cooldown global (tours)"
+              value={level.globalCooldown}
+            />
           )}
-          {level.castInLine && <span className="chip">ligne</span>}
-          {level.castInDiagonal && <span className="chip">diagonale</span>}
-          {level.castTestLos && <span className="chip">LdV</span>}
-          {level.needFreeCell && <span className="chip">case libre</span>}
         </div>
+        {/* Flags de ciblage/lancer — ligne subtile en dessous. */}
+        {(level.castInLine ||
+          level.castInDiagonal ||
+          level.castTestLos ||
+          level.needFreeCell) && (
+          <div className="mt-2 pt-2 border-t border-arcane-500/15 flex items-center gap-1.5 flex-wrap">
+            {level.castInLine && <BehaviorTag>ligne</BehaviorTag>}
+            {level.castInDiagonal && <BehaviorTag>diagonale</BehaviorTag>}
+            {level.castTestLos && <BehaviorTag>ligne de vue</BehaviorTag>}
+            {level.needFreeCell && <BehaviorTag>case libre</BehaviorTag>}
+          </div>
+        )}
       </div>
 
       {parsed.normal.length > 0 && (
@@ -292,10 +326,6 @@ const ELEMENT_COLOR: Record<string, string> = {
   neutral: 'text-white/70',
 }
 
-const ELEMENT_LABEL: Record<string, string> = {
-  fire: 'Feu', earth: 'Terre', water: 'Eau', air: 'Air', neutral: 'Neutre',
-}
-
 const TARGET_LABEL: Record<string, string> = {
   enemy: 'ennemis',
   ally: 'alliés',
@@ -304,14 +334,49 @@ const TARGET_LABEL: Record<string, string> = {
   other: '',
 }
 
-function formatAoe(e: ParsedEffect): string | null {
-  if (!('aoe' in e)) return null
-  const a = e.aoe
-  if (a.shape === 'P') return null // point = case unique
-  const base = a.shapeName
-  const size = a.radius > 0 ? ` de ${a.radius} case${a.radius > 1 ? 's' : ''}` : ''
-  const deg = a.degressive ? ' (dégressif)' : ''
-  return `${base}${size}${deg}`
+/**
+ * Mapping des clés "Element" (internes au parser, en anglais) vers les clés
+ * `ElementKey` (en français) attendues par `ELEMENT_ICONS`. Deux vocabulaires
+ * historiques — pas la peine d'uniformiser pour l'instant, un adapter suffit.
+ */
+const ELEMENT_TO_KEY: Record<string, ElementKey> = {
+  fire: 'feu',
+  water: 'eau',
+  earth: 'terre',
+  air: 'air',
+  neutral: 'neutre',
+}
+
+/**
+ * Rendu inline de la zone d'effet d'un sort : icône colorée + taille + tooltip
+ * avec le label long. Retourne `null` pour les points uniques (pas de zone
+ * à afficher). Les effets d'un même sort peuvent avoir des zones différentes
+ * (ex. dmg sur AoE + buff sur soi), donc on rend par ligne plutôt qu'au
+ * niveau du sort.
+ */
+function ZoneChip({ effect }: { effect: ParsedEffect }) {
+  if (!('aoe' in effect)) return null
+  const a = effect.aoe
+  if (a.shape === 'P') return null // point = case unique, pas d'AoE à rendre
+  const shape = shapeFromLetter(a.shape)
+  // `fork` encode la taille visible comme `1 + param1` (cf. normalisation
+  // DofusDB). Les autres shapes observées ont `param1 = taille directe`.
+  const displaySize = shape === 'fork' ? a.radius + 1 : a.radius
+  const label = shapeLabel(shape, displaySize) + (a.degressive ? ' (dégressif)' : '')
+  return (
+    <Tooltip label={label} className="inline-flex items-center gap-1">
+      <ZoneIcon shape={shape} label={label} size="h-4 w-4" />
+      {displaySize > 0 && shape !== 'self' && (
+        <span className="font-mono text-[10px] text-white/60 tabular-nums">{displaySize}</span>
+      )}
+    </Tooltip>
+  )
+}
+
+function TargetChip({ target }: { target: string }) {
+  const label = TARGET_LABEL[target]
+  if (!label) return null
+  return <span className="text-[10px] font-mono text-white/40">· {label}</span>
 }
 
 function SpellEffectLine({
@@ -323,114 +388,244 @@ function SpellEffectLine({
   effectsById: Map<number, import('@/db/schema').Effect>
   charsById: Map<number, import('@/db/schema').Characteristic>
 }) {
-  const aoe = formatAoe(effect)
-  const target = 'target' in effect ? TARGET_LABEL[effect.target] : ''
+  const target = 'target' in effect ? effect.target : ''
 
-  // Damage / lifesteal : élément coloré + range
-  if (effect.kind === 'damage' || effect.kind === 'lifesteal') {
-    const cls = ELEMENT_COLOR[effect.element] ?? 'text-white/80'
-    const label = effect.kind === 'lifesteal' ? 'vol' : 'dmg'
-    const range = effect.min === effect.max ? `${effect.min}` : `${effect.min} à ${effect.max}`
-    return (
-      <div className={`flex items-center gap-2 text-sm ${cls}`}>
-        <span className="font-bold tabular-nums">{range}</span>
-        <span className="opacity-80">{label} {ELEMENT_LABEL[effect.element]}</span>
-        {aoe && <span className="text-[10px] font-mono text-white/50">· {aoe}</span>}
-        {target && <span className="text-[10px] font-mono text-white/40">· {target}</span>}
-      </div>
-    )
-  }
-
-  if (effect.kind === 'heal') {
-    const range = effect.min === effect.max ? `${effect.min}` : `${effect.min} à ${effect.max}`
-    return (
-      <div className="flex items-center gap-2 text-sm text-moss-300">
-        <span className="font-bold tabular-nums">{range}</span>
-        <span className="opacity-80">soins</span>
-        {target && <span className="text-[10px] font-mono text-white/40">· {target}</span>}
-      </div>
-    )
-  }
-
-  if (effect.kind === 'pushback' || effect.kind === 'pull') {
-    const verb = effect.kind === 'pushback' ? 'Repousse de' : 'Attire de'
-    return (
-      <div className="flex items-center gap-2 text-sm text-arcane-300">
-        <span>{verb} {effect.distance} case{effect.distance > 1 ? 's' : ''}</span>
-        {aoe && <span className="text-[10px] font-mono text-white/50">· {aoe}</span>}
-      </div>
-    )
-  }
-
-  if (effect.kind === 'stealPa' || effect.kind === 'stealPm') {
-    const label = effect.kind === 'stealPa' ? 'PA' : 'PM'
-    return (
-      <div className="flex items-center gap-2 text-sm text-blood-300">
-        <span>Vole {effect.amount} {label}</span>
-        {target && <span className="text-[10px] font-mono text-white/40">· {target}</span>}
-      </div>
-    )
-  }
-
-  if (effect.kind === 'givePa' || effect.kind === 'givePm') {
-    const label = effect.kind === 'givePa' ? 'PA' : 'PM'
-    return (
-      <div className="flex items-center gap-2 text-sm text-gold-300">
-        <span>+{effect.amount} {label}</span>
-        {target && <span className="text-[10px] font-mono text-white/40">· {target}</span>}
-      </div>
-    )
-  }
-
-  // Fallback custom : on essaie de rendre via le template de la table effects.
-  if (effect.kind !== 'custom') return null
+  // Tous les libellés viennent de `effects.description` DofusDB — aucun
+  // texte hardcodé côté app. Le rendu a deux branches : entity refs (où un
+  // placeholder `#N` est remplacé par un composant de résolution) et le
+  // cas général (substitution numérique via renderEffectTemplate).
   const effectDef = effectsById.get(effect.effectId)
-  const template = effectDef?.description
-  const charName =
-    effectDef?.characteristic != null
-      ? charsById.get(effectDef.characteristic)?.name
-      : undefined
-  const rendered = template
-    ? renderEffectTemplate(template, effect.min, effect.max)
-    : charName
-      ? `${effect.min}${effect.min === effect.max ? '' : ` à ${effect.max}`} ${charName}`
-      : `Effet #${effect.effectId} (${effect.min}${effect.min === effect.max ? '' : `-${effect.max}`})`
-  const icon =
-    effectDef?.characteristic != null
-      ? getCharacteristicIcon(effectDef.characteristic)
-      : null
+  const template = effectDef?.description ?? ''
+  const { icon, colorClass } = getEffectStyle(effect, effectDef, charsById)
+
+  let body: React.ReactNode
+  if (effect.kind === 'entityRef') {
+    const ref =
+      effect.entityKind === 'monster' ? (
+        <MonsterRef monsterId={effect.entityId} />
+      ) : effect.entityKind === 'spell' ? (
+        <SpellRef spellId={effect.entityId} />
+      ) : (
+        <StateRef stateId={effect.entityId} />
+      )
+    body = renderTemplateWithRef(template, ref)
+  } else if (template) {
+    body = <span>{renderEffectTemplate(template, effect.diceNum, effect.diceSide)}</span>
+  } else {
+    // Pas de template en DB — dernier recours, on montre le raw pour debug
+    // plutôt que de risquer un libellé hardcodé incorrect.
+    body = (
+      <span className="opacity-60">
+        Effet #{effect.effectId}
+        {effect.diceNum !== 0 || effect.diceSide !== 0
+          ? ` (${effect.diceNum}${effect.diceNum === effect.diceSide ? '' : `-${effect.diceSide}`})`
+          : ''}
+      </span>
+    )
+  }
+
+  // Dispatch visibilité zone/duration/target — les lignes "give/steal PA/PM"
+  // et "heal" ne référencent pas de zone via `aoe`, on regarde via 'aoe' in.
+  const hasAoe = 'aoe' in effect
   return (
-    <div className="flex items-center gap-2 text-sm text-white/80">
+    <div className={`flex items-center gap-2 text-sm flex-wrap ${colorClass}`}>
       {icon && <img src={icon} alt="" className="h-4 w-4 object-contain" />}
-      <span>{rendered}</span>
+      {body}
+      {hasAoe && <ZoneChip effect={effect} />}
       {effect.duration > 0 && (
-        <span className="text-[10px] font-mono text-arcane-300">
-          · {effect.duration}T
-        </span>
+        <span className="text-[10px] font-mono text-arcane-300">· {effect.duration}T</span>
       )}
-      {target && <span className="text-[10px] font-mono text-white/40">· {target}</span>}
+      <TargetChip target={target} />
     </div>
   )
 }
 
-function Stat({
+/**
+ * Retourne l'icône + la couleur à appliquer pour un effet parsé, sans
+ * toucher au texte (qui vient toujours du template DofusDB). Centralise la
+ * logique visuelle par kind — changer un ton = une seule ligne.
+ */
+function getEffectStyle(
+  effect: ParsedEffect,
+  effectDef: import('@/db/schema').Effect | undefined,
+  charsById: Map<number, import('@/db/schema').Characteristic>,
+): { icon: string | undefined; colorClass: string } {
+  void charsById // réservé pour une évolution future (ex. colorer selon la carac)
+  switch (effect.kind) {
+    case 'damage':
+    case 'lifesteal':
+      return {
+        icon: getElementIcon(ELEMENT_TO_KEY[effect.element] ?? 'neutre'),
+        colorClass: ELEMENT_COLOR[effect.element] ?? 'text-white/80',
+      }
+    case 'heal':
+      return { icon: undefined, colorClass: 'text-moss-300' }
+    case 'pushback':
+    case 'pull':
+      return { icon: PUSH_DAMAGE_ICON, colorClass: 'text-arcane-300' }
+    case 'stealPa':
+    case 'stealPm':
+      return {
+        icon: getCharacteristicIcon(effect.kind === 'stealPa' ? 1 : 23),
+        colorClass: 'text-blood-300',
+      }
+    case 'givePa':
+    case 'givePm':
+      return {
+        icon: getCharacteristicIcon(effect.kind === 'givePa' ? 1 : 23),
+        colorClass: 'text-gold-300',
+      }
+    case 'entityRef':
+      return { icon: undefined, colorClass: 'text-arcane-300' }
+    case 'custom': {
+      // Fallback : icône dérivée de la caractéristique de l'effet si dispo.
+      const charId = effectDef?.characteristic
+      return {
+        icon: charId != null ? getCharacteristicIcon(charId) : undefined,
+        colorClass: 'text-white/80',
+      }
+    }
+  }
+}
+
+/**
+ * Ligne "Label: [icône] valeur" pour les stats d'un grade de sort. Même
+ * vocabulaire visuel que `WeaponChip` dans ItemTooltip — on partage le look
+ * entre armes et sorts pour qu'un joueur reconnaisse d'un coup d'œil.
+ *
+ * Retourne `null` si la valeur est vide.
+ */
+function SpellStatChip({
   label,
+  icon,
+  iconLabel,
   value,
-  tone = 'default',
 }: {
   label: string
-  value: string | number
-  tone?: 'default' | 'gold' | 'blood'
+  icon?: string
+  iconLabel: string
+  value: number | string | undefined | null
 }) {
-  const cls =
-    tone === 'gold'
-      ? 'border-gold-500/60 text-gold-300'
-      : tone === 'blood'
-        ? 'border-blood-500/60 text-blood-400'
-        : 'border-arcane-500/40 text-arcane-300'
+  if (value == null || value === '') return null
   return (
-    <span className={`chip ${cls}`}>
-      {label} {value}
+    <Tooltip label={iconLabel} className="inline-flex items-center gap-1.5">
+      <span className="text-white/55 font-mono text-[10px] uppercase tracking-wider">
+        {label}:
+      </span>
+      {icon && <img src={icon} alt={iconLabel} className="h-5 w-5 object-contain" />}
+      <span className="font-display text-[14px] text-white/95 tabular-nums">{value}</span>
+    </Tooltip>
+  )
+}
+
+/**
+ * Chip qui résout `statesCriterion` via l'endpoint DofusDB
+ * (`/criterion/<expr>?lang=fr`) et rend le texte lisible. Pendant le fetch
+ * (tokens `null`) on retombe sur la string brute pour ne pas flasher un vide.
+ */
+function StatesCriterionChip({ criterion }: { criterion: string }) {
+  const tokens = useReadableCriterion(criterion)
+  return (
+    <span
+      className="chip border-arcane-500/40 text-arcane-300"
+      title={`États requis pour lancer ce grade · ${criterion}`}
+    >
+      {tokens != null ? (
+        <ReadableCriterion tokens={tokens} />
+      ) : (
+        <span className="font-mono">{criterion}</span>
+      )}
+    </span>
+  )
+}
+
+/**
+ * Rend un template DofusDB (`effects.description`) en injectant une ref
+ * React à la place du placeholder `#N`. Les templates vus jusqu'ici n'ont
+ * qu'UN placeholder (ou aucun), on traite le cas général proprement :
+ *   - Avec placeholder : `"Invoque : #1"` → `"Invoque : " <Ref/> ""`
+ *   - Sans placeholder : `"Pose un glyphe"` → `"Pose un glyphe " <Ref/>` (ref appendée)
+ *
+ * Les blocs conditionnels `{{~...}}` (pluriels, genres) sont strippés — ils
+ * ne s'appliquent pas aux refs d'entité.
+ */
+function renderTemplateWithRef(template: string, ref: React.ReactNode): React.ReactNode {
+  const clean = template.replace(/\{\{[^}]*\}\}/g, '').trim()
+  const match = clean.match(/#\d+/)
+  if (match && match.index != null) {
+    const before = clean.slice(0, match.index)
+    const after = clean.slice(match.index + match[0].length)
+    return (
+      <>
+        {before && <span>{before}</span>}
+        {ref}
+        {after && <span>{after}</span>}
+      </>
+    )
+  }
+  return (
+    <>
+      <span>{clean}</span>
+      {ref}
+    </>
+  )
+}
+
+/**
+ * Helpers de résolution d'entité : chaque composant fait un `useLiveQuery`
+ * Dexie sur la table concernée et rend un `<Link>` vers la page de détail,
+ * avec un fallback `#id` pendant que la query hydrate. Les `name` en DB
+ * sont déjà nettoyés des placeholders DofusDB côté sync (cf.
+ * `features/entities/placeholders.ts` appelé depuis `resources.ts`).
+ */
+const linkCls = 'text-gold-300 underline decoration-gold-500/40 hover:text-gold-100'
+
+function MonsterRef({ monsterId }: { monsterId: number }) {
+  const monster = useLiveQuery(
+    () => (monsterId ? db.monsters.get(monsterId) : undefined),
+    [monsterId],
+  )
+  return (
+    <Link to={`/bestiary/${monsterId}`} className={linkCls} onClick={(e) => e.stopPropagation()}>
+      {monster?.name ?? `#${monsterId}`}
+    </Link>
+  )
+}
+
+function SpellRef({ spellId }: { spellId: number }) {
+  const spell = useLiveQuery(
+    () => (spellId ? db.spells.get(spellId) : undefined),
+    [spellId],
+  )
+  return (
+    <Link to={`/spells/${spellId}`} className={linkCls} onClick={(e) => e.stopPropagation()}>
+      {spell?.name ?? `#${spellId}`}
+    </Link>
+  )
+}
+
+/**
+ * États de sort : pas de page de détail dédiée (pour l'instant), donc on
+ * rend juste le nom en doré sans lien. Quand/si `/states/:id` existe, on
+ * remplacera le `<span>` par un `<Link>`.
+ */
+function StateRef({ stateId }: { stateId: number }) {
+  const state = useLiveQuery(
+    () => (stateId ? db.spellStates.get(stateId) : undefined),
+    [stateId],
+  )
+  return (
+    <span className="text-gold-300">
+      {state?.name ?? `#${stateId}`}
+    </span>
+  )
+}
+
+/** Petite étiquette pour les flags comportementaux (ligne, LdV, case libre…). */
+function BehaviorTag({ children }: { children: React.ReactNode }) {
+  return (
+    <span className="text-[10px] font-mono uppercase tracking-wider text-white/55 border border-arcane-500/30 bg-ink-900/40 rounded-sm px-1.5 py-0.5">
+      {children}
     </span>
   )
 }

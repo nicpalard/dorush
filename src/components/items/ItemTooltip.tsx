@@ -10,18 +10,39 @@ import {
   type ItemEffect,
   type RawItemEffect,
 } from '@/features/items/effects'
-import { parseWeaponZone, zoneLabel } from '@/features/items/weaponZone'
+import { parseWeaponZone } from '@/features/items/weaponZone'
+import { shapeIconKey, shapeLabel } from '@/features/zones/zones'
+import { getZoneIcon } from '@/assets/icons/zones'
 import { getCharacteristicIcon } from '@/assets/icons/characteristics'
-import { getElementIcon } from '@/assets/icons/elements'
+import { ELEMENT_ICONS, getElementIcon, PUSH_DAMAGE_ICON } from '@/assets/icons/elements'
 import { useReadableCriterion } from '@/features/criterions/useReadableCriterion'
 import { ReadableCriterion } from '@/components/debug/ReadableCriterion'
+import { Tooltip } from '@/components/ui/Tooltip'
+import { ZoneIcon } from '@/components/ui/ZoneIcon'
 
 /**
  * Bloc d'info visuel façon tooltip DofusDB : titre + niveau, liste d'effets
  * avec icônes + ranges (ex "301 à 400 Vitalité"), nom de panoplie, catégorie,
  * poids, prix, description.
  */
-export function ItemTooltip({ item }: { item: Item }) {
+export function ItemTooltip({
+  item,
+  showMaxOnly = false,
+  extraScore,
+}: {
+  item: Item
+  /**
+   * Affiche uniquement la borne haute des effets de stat (au lieu de "X à Y").
+   * À activer dans le contexte "item équipé" — le bonus appliqué dans les
+   * caracs est toujours le max (cf. accumulateEffects).
+   */
+  showMaxOnly?: boolean
+  /**
+   * Contribution marginale au score du build courant (mode auto-gen).
+   * Si fournie → chip "✨ +X au build" à côté du titre.
+   */
+  extraScore?: number
+}) {
   const raw = item.raw as Record<string, unknown>
   // On préfère `possibleEffects` à `effects` : DofusDB filtre les passifs et les
   // refs méta de `effects[]` côté serveur, alors qu'ils sont dans `possibleEffects[]`.
@@ -99,31 +120,54 @@ export function ItemTooltip({ item }: { item: Item }) {
     (e) => e.kind !== 'stat' && e.kind !== 'weapon-damage' && e.kind !== 'weapon-hit-effect',
   )
 
-  // Pour une arme : bloc "Attaque" en tête (PA + portée + zone + dégâts).
+  // Pour une arme : sections "Arme" + "Dommages" en tête.
   const apCost = raw.apCost as number | undefined
   const minRange = raw.minRange as number | undefined
   const maxRange = raw.range as number | undefined
+  const critProb = raw.criticalHitProbability as number | undefined
+  const critBonus = raw.criticalHitBonus as number | undefined
+  const maxCastPerTurn = raw.maxCastPerTurn as number | undefined
   const isWeapon = apCost != null && apCost > 0
   const rawType = raw.type as Record<string, unknown> | undefined
   const parsedZone = parseWeaponZone(rawType?.rawZone as string | undefined)
-  const zoneText = zoneLabel(parsedZone)
+  const zoneShape = parsedZone?.shape ?? 'point'
+  const zoneSize = parsedZone?.size ?? 0
+  const zoneTextFallback = shapeLabel(zoneShape, zoneSize)
+  const zoneIcon = getZoneIcon(shapeIconKey(zoneShape))
   const rangeText =
     minRange != null && maxRange != null
       ? minRange === maxRange
         ? String(minRange)
         : `${minRange}-${maxRange}`
       : undefined
+  // Depuis Dofus 3, `criticalHitProbability` est directement le pourcentage
+  // de CC de base — pas un dénominateur "1/N". On affiche tel quel.
+  const critPct =
+    critProb != null && critProb > 0
+      ? Number.isInteger(critProb)
+        ? String(critProb)
+        : critProb.toFixed(1).replace(/\.0$/, '')
+      : undefined
 
   return (
-    <div className="w-[320px] rounded-sm border border-arcane-500/40 bg-ink-900/95 backdrop-blur-sm shadow-xl p-4 text-sm">
+    <div className="w-[380px] rounded-sm border border-arcane-500/40 bg-ink-900/95 backdrop-blur-sm shadow-xl p-4 text-sm">
       {/* Titre + icône */}
       <div className="flex items-start gap-3">
         <div className="flex-1 min-w-0">
           <div className="font-display font-bold text-white text-base leading-tight">
             {item.name ?? `Item #${item.id}`}
           </div>
-          <div className="text-white/60 text-xs mt-0.5">
-            Niveau {item.level ?? '?'}
+          <div className="text-white/60 text-xs mt-0.5 flex items-center gap-2">
+            <span>Niveau {item.level ?? '?'}</span>
+            {extraScore != null && (
+              <span
+                className="inline-flex items-center gap-1 rounded-sm border border-arcane-500/60 bg-arcane-900/40 px-1.5 py-0.5 text-[10px] font-mono text-arcane-200"
+                title="Contribution au score du build généré"
+              >
+                ✨ {extraScore >= 0 ? '+' : ''}
+                {Math.round(extraScore).toLocaleString('fr-FR')} au build
+              </span>
+            )}
           </div>
         </div>
         {item.img && (
@@ -133,69 +177,150 @@ export function ItemTooltip({ item }: { item: Item }) {
         )}
       </div>
 
-      {/* Bloc "Attaque" pour les armes : ligne de stats techniques (PA /
-          portée / zone) + dégâts élémentaires. Placé en premier parce que
-          c'est l'identité d'une arme — les bonus viennent après. */}
+      {/* Section Arme : layout icône-d'abord façon Dofus in-game. Trois
+          chips principaux (PA / PO / Zone) sur une ligne, puis CC + casts
+          par tour sur une ligne secondaire séparée par un divider subtil. */}
       {isWeapon && (
-        <div className="mt-3 rounded-sm border border-blood-500/30 bg-blood-900/15 px-3 py-2 space-y-1.5">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono uppercase tracking-wider text-blood-200">
-            {apCost != null && <span>{apCost} PA</span>}
-            {rangeText && <span>Portée {rangeText}</span>}
-            <span>{zoneText}</span>
+        <div className="mt-3">
+          <div className="text-[10px] font-mono uppercase tracking-[0.2em] text-gold-400 mb-1.5">
+            Arme
           </div>
-          {weaponDamageEffects.length > 0 && (
-            <ul className="space-y-0.5">
-              {weaponDamageEffects.map((e, i) => {
-                const elKey =
-                  e.elementId >= 0 ? ELEMENT_ID_TO_KEY[e.elementId] : undefined
-                const icon = elKey ? getElementIcon(elKey) : undefined
-                return (
-                  <li
-                    key={`d-${i}`}
-                    className="flex items-center gap-2 text-[13px] font-semibold text-blood-100"
-                  >
-                    {icon ? (
-                      <img src={icon} alt="" className="h-4 w-4 shrink-0 object-contain" />
-                    ) : (
-                      <span className="h-4 w-4 shrink-0 rounded-sm bg-blood-900/40 border border-blood-500/30" />
-                    )}
-                    <span>{e.rendered}</span>
-                  </li>
-                )
-              })}
-            </ul>
-          )}
-          {weaponHitEffects.length > 0 && (
-            <ul className="space-y-0.5">
-              {weaponHitEffects.map((e, i) => (
-                <li
-                  key={`h-${i}`}
-                  className={`flex items-center gap-2 text-[12px] ${
-                    e.isPositive ? 'text-moss-300' : 'text-blood-400 font-semibold'
-                  }`}
-                >
-                  {getCharacteristicIcon(e.characteristicId) ? (
-                    <img
-                      src={getCharacteristicIcon(e.characteristicId)}
-                      alt=""
-                      className="h-4 w-4 shrink-0 object-contain"
-                    />
-                  ) : (
-                    <span className="h-4 w-4 shrink-0 rounded-sm bg-ink-800 border border-arcane-500/30" />
+          <div className="rounded-sm border border-arcane-500/30 bg-ink-800/40 p-2.5">
+            {/* Ligne 1 : trois chips icône+valeur. Le `justify-between`
+                tasse à gauche/centre/droite pour que la zone (souvent en
+                fin) reste visuellement séparée. */}
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <WeaponChip label="Coût" icon={getCharacteristicIcon(1)} iconAlt="PA" value={apCost} />
+              <WeaponChip label="Portée" icon={getCharacteristicIcon(19)} iconAlt="PO" value={rangeText} />
+              {zoneIcon ? (
+                <Tooltip label={zoneTextFallback} className="inline-flex items-center gap-1.5">
+                  <span className="text-white/55 font-mono text-[10px] uppercase tracking-wider">
+                    Zone:
+                  </span>
+                  <ZoneIcon shape={zoneShape} label={zoneTextFallback} />
+                  {zoneSize > 0 && (
+                    <span className="font-display text-[14px] text-white/95 tabular-nums">
+                      {zoneSize}
+                    </span>
                   )}
-                  <span>{e.rendered}</span>
-                </li>
-              ))}
-            </ul>
-          )}
+                </Tooltip>
+              ) : (
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="text-white/55 font-mono text-[10px] uppercase tracking-wider">
+                    Zone:
+                  </span>
+                  <span className="font-display text-[12px] text-white/90">{zoneTextFallback}</span>
+                </span>
+              )}
+            </div>
+
+            {/* Ligne 2 : Critique: + Utilisation: avec divider subtil. */}
+            {(critPct != null || maxCastPerTurn != null) && (
+              <div className="mt-2 pt-2 border-t border-arcane-500/15 flex items-center justify-between gap-2 flex-wrap">
+                {critPct != null ? (
+                  <Tooltip label="Critique" className="inline-flex items-center gap-1.5">
+                    <span className="text-white/55 font-mono text-[10px] uppercase tracking-wider">
+                      Crit.:
+                    </span>
+                    {getCharacteristicIcon(18) && (
+                      <img
+                        src={getCharacteristicIcon(18)}
+                        alt="Critique"
+                        className="h-5 w-5 object-contain"
+                      />
+                    )}
+                    <span className="font-display text-[14px] text-white/95 tabular-nums">{critPct}%</span>
+                    {critBonus != null && critBonus !== 0 && (
+                      <span className="inline-flex items-center gap-0.5 text-white/60 text-[11px]">
+                        (+{critBonus}
+                        {getCharacteristicIcon(16) && (
+                          <img
+                            src={getCharacteristicIcon(16)}
+                            alt="Dommages"
+                            className="h-3 w-3 object-contain"
+                          />
+                        )}
+                        )
+                      </span>
+                    )}
+                  </Tooltip>
+                ) : (
+                  <span />
+                )}
+                {maxCastPerTurn != null && (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="text-white/55 font-mono text-[10px] uppercase tracking-wider">
+                      Utilisation:
+                    </span>
+                    <span className="font-display text-[14px] text-white/95 tabular-nums">
+                      {maxCastPerTurn}× / tour
+                    </span>
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
-      {/* Effets — PA/PM/Invocations/Portée mis en avant, ce sont les stats
-          rares qui font le stuff et qu'on ne veut pas rater d'un coup d'œil. */}
+      {/* Section Dommages : lignes de dégâts élémentaires + effets sur hit. */}
+      {isWeapon && (weaponDamageEffects.length > 0 || weaponHitEffects.length > 0) && (
+        <div className="mt-3">
+          <div className="text-[10px] font-mono uppercase tracking-[0.2em] text-blood-300 mb-1.5">
+            Dommages
+          </div>
+          <ul className="space-y-1">
+            {weaponDamageEffects.map((e, i) => {
+              // Icône dérivée de la nature du dégât (cf. ItemDetailPage).
+              const icon =
+                e.damageNature === 'elemental'
+                  ? getElementIcon(ELEMENT_ID_TO_KEY[e.elementId])
+                  : e.damageNature === 'multi-element'
+                    ? ELEMENT_ICONS.multiElement
+                    : PUSH_DAMAGE_ICON
+              return (
+                <li
+                  key={`d-${i}`}
+                  className="flex items-center gap-2 text-[13px] font-semibold text-blood-100"
+                >
+                  {icon ? (
+                    <img src={icon} alt="" className="h-4 w-4 shrink-0 object-contain" />
+                  ) : (
+                    <span className="h-4 w-4 shrink-0 rounded-sm bg-blood-900/40 border border-blood-500/30" />
+                  )}
+                  <span>{e.rendered}</span>
+                </li>
+              )
+            })}
+            {weaponHitEffects.map((e, i) => (
+              <li
+                key={`h-${i}`}
+                className={`flex items-center gap-2 text-[12px] ${
+                  e.isPositive ? 'text-moss-300' : 'text-blood-400 font-semibold'
+                }`}
+              >
+                {getCharacteristicIcon(e.characteristicId) ? (
+                  <img
+                    src={getCharacteristicIcon(e.characteristicId)}
+                    alt=""
+                    className="h-4 w-4 shrink-0 object-contain"
+                  />
+                ) : (
+                  <span className="h-4 w-4 shrink-0 rounded-sm bg-ink-800 border border-arcane-500/30" />
+                )}
+                <span>{e.rendered}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* Section Effets : bonus permanents de l'item (Vita, Force, etc.). */}
       {statEffects.length > 0 && (
         <div className="mt-3">
-          <div className="text-white font-semibold text-[13px] mb-1.5">Effets</div>
+          <div className="text-[10px] font-mono uppercase tracking-[0.2em] text-gold-400 mb-1.5">
+            Effets
+          </div>
           <ul className="space-y-1">
             {statEffects.map((e, i) => {
               const icon = getCharacteristicIcon(e.characteristicId)
@@ -220,7 +345,7 @@ export function ItemTooltip({ item }: { item: Item }) {
                   ) : (
                     <span className="h-4 w-4 shrink-0 rounded-sm bg-ink-800 border border-arcane-500/30" />
                   )}
-                  <span>{e.rendered}</span>
+                  <span>{showMaxOnly ? e.renderedMax : e.rendered}</span>
                 </li>
               )
             })}
@@ -321,6 +446,36 @@ function CriterionItem({
  * affiche un fallback textuel avec l'ID plutôt que rien — on préfère rater
  * l'icône que perdre l'info.
  */
+/**
+ * Chip arme du tooltip : "Label: [icône] valeur". Le label texte (Coût,
+ * Portée…) clarifie ce que représente l'icône — utile quand toutes les
+ * icônes du jeu se ressemblent à petit format.
+ *
+ * Retourne `null` si la valeur est vide pour éviter un chip orphelin.
+ */
+function WeaponChip({
+  label,
+  icon,
+  iconAlt,
+  value,
+}: {
+  label: string
+  icon?: string
+  iconAlt: string
+  value: number | string | undefined | null
+}) {
+  if (value == null || value === '') return null
+  return (
+    <Tooltip label={iconAlt} className="inline-flex items-center gap-1.5">
+      <span className="text-white/55 font-mono text-[10px] uppercase tracking-wider">
+        {label}:
+      </span>
+      {icon && <img src={icon} alt={iconAlt} className="h-5 w-5 object-contain" />}
+      <span className="font-display text-[14px] text-white/95 tabular-nums">{value}</span>
+    </Tooltip>
+  )
+}
+
 function SpecialEffectRow({ effect }: { effect: ItemEffect }) {
   if (effect.kind === 'passive-spell') {
     return (
@@ -384,10 +539,16 @@ export function ItemHoverCard({
   itemId,
   children,
   disabled,
+  showMaxOnly,
+  extraScore,
 }: {
   itemId: number | null | undefined
   children: React.ReactNode
   disabled?: boolean
+  /** Forwarded à ItemTooltip — voir contexte "item équipé". */
+  showMaxOnly?: boolean
+  /** Forwarded à ItemTooltip — score marginal au build (mode auto-gen). */
+  extraScore?: number
 }) {
   const [open, setOpen] = useState(false)
   const [pos, setPos] = useState({ x: 0, y: 0 })
@@ -440,7 +601,7 @@ export function ItemHoverCard({
             className="fixed z-[100] pointer-events-none animate-fade-in-up"
             style={{ left: pos.x, top: pos.y }}
           >
-            <ItemTooltip item={item} />
+            <ItemTooltip item={item} showMaxOnly={showMaxOnly} extraScore={extraScore} />
           </div>,
           document.body,
         )}

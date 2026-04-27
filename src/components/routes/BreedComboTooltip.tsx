@@ -4,10 +4,7 @@
 
 import type { ComboTurnResult, SpellDamageScore } from '@/features/spells/damage'
 import type { Spell } from '@/db/schema'
-
-const ELEMENT_LABEL: Record<string, string> = {
-  fire: 'Feu', earth: 'Terre', water: 'Eau', air: 'Air', neutral: 'Neutre',
-}
+import { spellElementToKey, useElementLabels, type SpellElementKey } from '@/features/elements/labels'
 
 const ELEMENT_COLOR: Record<string, string> = {
   fire:    'text-[#e07a4a]',
@@ -34,7 +31,8 @@ function SpellBlock({ score, casts, damage, spell }: {
 }) {
   const normal = score.breakdown.filter((b) => !b.isCrit)
   const crit = score.breakdown.filter((b) => b.isCrit)
-  const el = score.dominantElement ?? 'neutral'
+  const el: SpellElementKey = score.dominantElement ?? 'neutral'
+  const elementLabels = useElementLabels()
 
   return (
     <div className="rounded-sm border border-arcane-500/20 bg-ink-900/40 p-2 space-y-1">
@@ -43,7 +41,7 @@ function SpellBlock({ score, casts, damage, spell }: {
           {spell?.name ?? `#${score.spellId}`}
         </span>
         <span className={`text-[10px] ${ELEMENT_COLOR[el]}`}>
-          {ELEMENT_LABEL[el]}
+          {elementLabels[spellElementToKey(el)]}
         </span>
       </div>
 

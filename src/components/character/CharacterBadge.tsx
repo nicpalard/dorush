@@ -7,9 +7,14 @@ import {
 } from '@/features/character/settings'
 
 /**
- * Badge niveau + classe cliquable dans le header, avec popover d'édition.
- * Les valeurs sont persistées en Dexie (kvStore) et toutes les features qui
- * calculent du reward / scaling lisent via `useCharacterSettings`.
+ * Badge cliquable dans le header avec popover de réglages :
+ *   - classe jouée (utilisée pour l'avatar et certaines reco)
+ *   - sagesse totale (calcul XP combat)
+ *   - bonus XP global % (Almanax + zone hebdo + abo)
+ *
+ * Le niveau personnage n'est PAS persisté ici : pour les succès on assume
+ * lvl 200 (max XP affichable), pour les combats route on dérive le niveau
+ * du `targetLevelStart` de la route + XP cumulée des actions précédentes.
  */
 export function CharacterBadge() {
   const settings = useCharacterSettings()
@@ -19,7 +24,6 @@ export function CharacterBadge() {
   const breeds = useLiveQuery(() => db.breeds.orderBy('id').toArray(), [], [])
   const currentBreed = breeds?.find((b) => b.id === settings.breedId)
 
-  // Ferme le popover au clic extérieur
   useEffect(() => {
     if (!open) return
     const onClick = (e: MouseEvent) => {
@@ -38,11 +42,11 @@ export function CharacterBadge() {
     }
   }, [open])
 
-  const handleLevel = (level: number) => {
-    void setCharacterSettings({ level })
-  }
   const handleBreed = (breedId: number | undefined) => {
     void setCharacterSettings({ breedId })
+  }
+  const handleXpBonus = (xpBonus: number) => {
+    void setCharacterSettings({ xpBonus })
   }
 
   return (
@@ -50,60 +54,25 @@ export function CharacterBadge() {
       <button
         onClick={() => setOpen((v) => !v)}
         className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-arcane-500/50 bg-ink-700/60 hover:border-gold-400 hover:shadow-glow transition-all"
-        title="Règle ton niveau et ta classe — utilisés pour les calculs de rewards"
+        title="Classe + bonus XP global"
       >
         {currentBreed?.img ? (
           <img src={currentBreed.img} alt="" className="h-5 w-5 rounded-sm object-contain" />
         ) : (
           <span className="text-sm">⚔</span>
         )}
-        <span className="font-display font-bold text-sm text-white">
-          Lv {settings.level}
+        <span className="font-display font-semibold text-sm text-white">
+          {currentBreed?.name ?? 'Perso'}
         </span>
-        {currentBreed?.name && (
-          <span className="text-xs text-arcane-300 hidden sm:inline">{currentBreed.name}</span>
-        )}
+        <span className="text-[10px] text-white/50 hidden sm:inline">
+          +{settings.xpBonus ?? 0}% XP
+        </span>
       </button>
 
       {open && (
         <div className="absolute right-0 top-full mt-2 z-40 w-72 panel-parchment p-4 space-y-3 animate-fade-in-up">
           <div>
-            <label className="block font-mono text-[10px] uppercase tracking-[0.2em] text-gold-400 mb-2">
-              Niveau ({settings.level})
-            </label>
-            <div className="flex items-center gap-2">
-              <input
-                type="range"
-                min={1}
-                max={200}
-                value={settings.level}
-                onChange={(e) => handleLevel(Number(e.target.value))}
-                className="flex-1 accent-gold-400"
-              />
-              <input
-                type="number"
-                min={1}
-                max={200}
-                value={settings.level}
-                onChange={(e) => handleLevel(Number(e.target.value))}
-                className="w-16 bg-ink-800 border border-arcane-500/40 rounded-sm px-2 py-1 text-sm text-white"
-              />
-            </div>
-            <div className="flex gap-1 mt-2 flex-wrap">
-              {[50, 100, 150, 190, 200].map((q) => (
-                <button
-                  key={q}
-                  onClick={() => handleLevel(q)}
-                  className="chip hover:border-gold-400 hover:text-gold-200"
-                >
-                  {q}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div>
-            <label className="block font-mono text-[10px] uppercase tracking-[0.2em] text-gold-400 mb-2">
+            <label className="block text-[10px] uppercase tracking-[0.2em] text-gold-400 mb-2">
               Classe
             </label>
             <select
@@ -122,9 +91,37 @@ export function CharacterBadge() {
             </select>
           </div>
 
+          <div>
+            <label className="block text-[10px] uppercase tracking-[0.2em] text-gold-400 mb-2">
+              Bonus XP global (+%) ({settings.xpBonus ?? 0})
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="range"
+                min={0}
+                max={200}
+                step={5}
+                value={settings.xpBonus ?? 0}
+                onChange={(e) => handleXpBonus(Number(e.target.value))}
+                className="flex-1 accent-gold-400"
+              />
+              <input
+                type="number"
+                min={0}
+                max={500}
+                value={settings.xpBonus ?? 0}
+                onChange={(e) => handleXpBonus(Number(e.target.value))}
+                className="w-16 bg-ink-800 border border-arcane-500/40 rounded-sm px-2 py-1 text-sm text-white"
+              />
+            </div>
+            <p className="mt-1 text-[10px] text-white/40 leading-snug">
+              Almanax + bonus zone hebdo + abo. Le ×1.05 standard = 5.
+            </p>
+          </div>
+
           <p className="text-[10px] text-white/50 leading-snug">
-            Utilisé pour calculer l'XP et les kamas réels gagnés à chaque succès.
-            À 200 tu vois le max théorique.
+            Sagesse et bonus servent à la formule d'XP combat. Pour les
+            succès, l'XP est calculée à lvl 200 (max).
           </p>
         </div>
       )}

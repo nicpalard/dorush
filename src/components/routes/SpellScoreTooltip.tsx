@@ -2,10 +2,11 @@
 // Affichée au survol d'une ligne dans SpellsPanel et BestBreedsPanel.
 
 import type { SpellDamageScore } from '@/features/spells/damage'
-
-const ELEMENT_LABEL: Record<string, string> = {
-  fire: 'Feu', earth: 'Terre', water: 'Eau', air: 'Air', neutral: 'Neutre',
-}
+import {
+  spellElementToKey,
+  useElementLabels,
+  type SpellElementKey,
+} from '@/features/elements/labels'
 
 const ELEMENT_COLOR: Record<string, string> = {
   fire:    'text-[#e07a4a]',
@@ -22,6 +23,7 @@ function f(n: number, d: number = 1): string {
 export function SpellScoreTooltip({ score }: { score: SpellDamageScore }) {
   const normal = score.breakdown.filter((b) => !b.isCrit)
   const crit = score.breakdown.filter((b) => b.isCrit)
+  const elementLabels = useElementLabels()
 
   return (
     <div className="absolute z-50 left-0 top-full mt-1 w-[360px] rounded-sm border border-gold-500/40 bg-ink-950/95 backdrop-blur-sm p-3 shadow-[0_0_20px_rgba(0,0,0,0.8)] space-y-2 font-mono text-[11px]">
@@ -58,7 +60,7 @@ export function SpellScoreTooltip({ score }: { score: SpellDamageScore }) {
           {normal.map((b, i) => (
             <div key={i} className={`${ELEMENT_COLOR[b.element]} leading-tight`}>
               <div className="text-[10px]">
-                {ELEMENT_LABEL[b.element]}{' '}
+                {elementLabels[spellElementToKey(b.element as SpellElementKey)]}{' '}
                 <span className="tabular-nums">{b.min}-{b.max}</span>
               </div>
               <div className="pl-2 text-[10px] text-white/60">
@@ -84,7 +86,7 @@ export function SpellScoreTooltip({ score }: { score: SpellDamageScore }) {
           {crit.map((b, i) => (
             <div key={i} className={`${ELEMENT_COLOR[b.element]} leading-tight`}>
               <div className="text-[10px]">
-                {ELEMENT_LABEL[b.element]}{' '}
+                {elementLabels[spellElementToKey(b.element as SpellElementKey)]}{' '}
                 <span className="tabular-nums">{b.min}-{b.max}</span>
               </div>
               <div className="pl-2 text-[10px] text-white/60">

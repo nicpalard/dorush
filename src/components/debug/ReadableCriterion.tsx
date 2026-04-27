@@ -15,6 +15,10 @@ type Token = unknown
 function entityKindFromClass(className: unknown): string | undefined {
   if (typeof className !== 'string') return undefined
   const l = className.toLowerCase()
+  // ⚠ Ordre important — `SpellStateData.id` est un state id, pas un spell id.
+  // Si on matchait "spell" avant "state", on linkerait vers /spells/<stateId>
+  // (= un sort aléatoire). `state` n'a pas d'href → tombe en span simple.
+  if (l.includes('state')) return 'state'
   if (l.includes('monster')) return 'monster'
   if (l.includes('item')) return 'item'
   if (l.includes('quest')) return 'quest'
@@ -34,8 +38,61 @@ function entityHref(kind: string | undefined, id: number | undefined): string | 
     case 'item':    return `/items/${id}`
     case 'breed':   return `/classes/${id}`
     case 'dungeon': return `/dungeons/${id}`
+    case 'spell':   return `/spells/${id}`
     default:        return null
   }
+}
+
+/**
+ * Expand les placeholders DofusDB non-résolus embarqués dans une string token.
+ * Format : `{{<type>,<id>[,<subId>]::<fallback>}}`. Vu sur les criterions
+ * d'état de sort (ex. "Être dans l'état {{spell,24629,1::Armé}}") quand
+ * l'API ne résout pas l'état jusqu'au bout. On affiche le fallback, linké
+ * vers la page de l'entité quand c'est possible.
+ */
+const PLACEHOLDER_RE = /\{\{([^}]+)\}\}/g
+
+function renderStringWithPlaceholders(s: string, keyPrefix: React.Key): React.ReactNode {
+  if (!s.includes('{{')) return <span key={keyPrefix}>{s}</span>
+
+  const parts: React.ReactNode[] = []
+  let lastIdx = 0
+  let i = 0
+  let match: RegExpExecArray | null
+  PLACEHOLDER_RE.lastIndex = 0
+  while ((match = PLACEHOLDER_RE.exec(s)) !== null) {
+    if (match.index > lastIdx) {
+      parts.push(<span key={`${keyPrefix}-t${i++}`}>{s.slice(lastIdx, match.index)}</span>)
+    }
+    const inner = match[1]
+    const sep = inner.indexOf('::')
+    const meta = sep >= 0 ? inner.slice(0, sep) : inner
+    const fallback = sep >= 0 ? inner.slice(sep + 2) : inner
+    const [type, idStr] = meta.split(',')
+    const id = Number(idStr)
+    const href = Number.isFinite(id) ? entityHref(type, id) : null
+    if (href) {
+      parts.push(
+        <Link
+          key={`${keyPrefix}-p${i++}`}
+          to={href}
+          className="text-gold-300 underline decoration-gold-500/40 hover:text-gold-100"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {fallback}
+        </Link>,
+      )
+    } else {
+      parts.push(
+        <span key={`${keyPrefix}-p${i++}`} className="text-gold-300">{fallback}</span>,
+      )
+    }
+    lastIdx = match.index + match[0].length
+  }
+  if (lastIdx < s.length) {
+    parts.push(<span key={`${keyPrefix}-t${i++}`}>{s.slice(lastIdx)}</span>)
+  }
+  return <>{parts}</>
 }
 
 function renderToken(t: Token, key: React.Key): React.ReactNode {
@@ -45,7 +102,7 @@ function renderToken(t: Token, key: React.Key): React.ReactNode {
   if (typeof t === 'string') {
     if (t === '|') return <span key={key} className="mx-1.5 font-mono text-arcane-300">OU</span>
     if (t === '&') return <span key={key} className="mx-1.5 font-mono text-arcane-300">ET</span>
-    return <span key={key}>{t}</span>
+    return renderStringWithPlaceholders(t, key)
   }
 
   // Array = séquence de sous-tokens
@@ -60,6 +117,20 @@ function renderToken(t: Token, key: React.Key): React.ReactNode {
       toFr(obj.name as never) ??
       toFr(obj.shortName as never) ??
       `#${obj.id ?? '?'}`
+
+    // Cas spécial : le nom contient un placeholder DofusDB non-résolu
+    // (`{{spell,24629,1::Armé}}` sur les SpellStateData). Le placeholder
+    // porte une référence PLUS spécifique (spell 24629) que l'objet englobant
+    // (SpellStateData id=3360) — on rend via `renderStringWithPlaceholders`
+    // sans wrap extérieur pour éviter des liens Dofus imbriqués invalides.
+    if (name.includes('{{')) {
+      return (
+        <span key={key} className="text-gold-300">
+          {renderStringWithPlaceholders(name, `${key}-n`)}
+        </span>
+      )
+    }
+
     const kind = entityKindFromClass(obj.className)
     const id = typeof obj.id === 'number' ? obj.id : undefined
     const href = entityHref(kind, id)

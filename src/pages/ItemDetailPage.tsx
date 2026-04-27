@@ -11,10 +11,13 @@ import {
   type ItemEffect,
   type RawItemEffect,
 } from '@/features/items/effects'
-import { parseWeaponZone, zoneLabel } from '@/features/items/weaponZone'
+import { parseWeaponZone } from '@/features/items/weaponZone'
+import { shapeIconKey, shapeLabel } from '@/features/zones/zones'
+import { getZoneIcon } from '@/assets/icons/zones'
 import { getCharacteristicIcon } from '@/assets/icons/characteristics'
-import { getElementIcon } from '@/assets/icons/elements'
+import { ELEMENT_ICONS, getElementIcon, PUSH_DAMAGE_ICON } from '@/assets/icons/elements'
 import { CriterionLine } from '@/components/debug/CriterionLine'
+import { Tooltip } from '@/components/ui/Tooltip'
 
 export function ItemDetailPage() {
   const { id } = useParams()
@@ -175,7 +178,10 @@ export function ItemDetailPage() {
   // jointure serveur). Format DSL ex. "X1,0,10,1" pour marteau, "P" pour épée.
   const rawType = raw.type as Record<string, unknown> | undefined
   const parsedZone = parseWeaponZone(rawType?.rawZone as string | undefined)
-  const zoneText = zoneLabel(parsedZone)
+  const zoneShape = parsedZone?.shape ?? 'point'
+  const zoneSize = parsedZone?.size ?? 0
+  const zoneTextFallback = shapeLabel(zoneShape, zoneSize)
+  const zoneIcon = getZoneIcon(shapeIconKey(zoneShape))
 
   return (
     <div className="space-y-6">
@@ -221,109 +227,174 @@ export function ItemDetailPage() {
       </header>
 
       {isWeapon && (
-        <section className="panel-parchment p-6 space-y-5">
-          <div>
-            <h2 className="font-display uppercase tracking-wider text-gold-100 mb-4">Arme</h2>
-            <div className="grid gap-3 grid-cols-2 md:grid-cols-3 lg:grid-cols-6">
-              <WeaponStat label="PA" value={weaponStats.apCost} />
-              <WeaponStat
-                label="Portée"
-                value={
-                  weaponStats.minRange != null && weaponStats.range != null
-                    ? weaponStats.minRange === weaponStats.range
-                      ? String(weaponStats.minRange)
-                      : `${weaponStats.minRange}-${weaponStats.range}`
-                    : undefined
-                }
-              />
-              <WeaponStat label="Zone" value={zoneText} />
-              <WeaponStat
-                label="CC"
-                value={
-                  weaponStats.criticalHitProbability &&
-                  `1/${weaponStats.criticalHitProbability}`
-                }
-              />
-              <WeaponStat label="Bonus CC" value={weaponStats.criticalHitBonus} />
-              <WeaponStat label="Max/tour" value={weaponStats.maxCastPerTurn} />
+        <section className="panel-parchment p-6">
+          <h2 className="font-display uppercase tracking-wider text-gold-100 mb-4">Arme</h2>
+
+          {/* Ligne 1 : triptyque principal. Format "label: valeur [icône]"
+              inline — les icônes de PA/PO remplacent les abréviations texte,
+              l'icône de zone remplace le mot "Croix" et la taille reste en
+              ( ) pour ne pas être confondue avec une valeur chiffrée d'autre
+              stat. */}
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-3 text-sm">
+            <InlineWeaponStat
+              label="Coût"
+              value={weaponStats.apCost}
+              icon={getCharacteristicIcon(1)}
+              iconAlt="PA"
+            />
+            <InlineWeaponStat
+              label="Portée"
+              value={
+                weaponStats.minRange != null && weaponStats.range != null
+                  ? weaponStats.minRange === weaponStats.range
+                    ? String(weaponStats.minRange)
+                    : `${weaponStats.minRange}-${weaponStats.range}`
+                  : undefined
+              }
+              icon={getCharacteristicIcon(19)}
+              iconAlt="PO"
+            />
+            {/* Zone : icône seule + éventuelle taille entre parens.
+                Fallback texte si on n'a pas d'icône pour la shape. */}
+            <div className="flex items-center gap-2">
+              <span className="text-white/70 font-mono text-[11px] uppercase tracking-wider">
+                Zone:
+              </span>
+              {zoneIcon ? (
+                <Tooltip label={zoneTextFallback}>
+                  <ZoneIcon shape={zoneShape} label={zoneTextFallback} />
+                </Tooltip>
+              ) : (
+                <span className="text-white/90 font-display">{zoneTextFallback}</span>
+              )}
+              {zoneSize > 0 && (
+                <span className="text-white/60 text-xs">({zoneSize})</span>
+              )}
             </div>
-            {/* Flags de cast exotiques (ligne, diagonale) — seulement si
-                activés, pour ne pas polluer les weapons standards. */}
-            {(weaponStats.castInLine || weaponStats.castInDiagonal) && (
-              <div className="mt-3 flex gap-2 flex-wrap">
-                {weaponStats.castInLine && (
-                  <span className="chip border-arcane-500/40 text-arcane-300">
-                    Ligne uniquement
-                  </span>
-                )}
-                {weaponStats.castInDiagonal && (
-                  <span className="chip border-arcane-500/40 text-arcane-300">
-                    Diagonale uniquement
-                  </span>
-                )}
-              </div>
-            )}
           </div>
 
-          {/* Attaques de base — lignes de dégâts élémentaires + éventuels vols
-              de stats sur hit (PA, PM, vol de vie, etc.). Rendu sous la fiche
-              d'arme parce que c'est LA donnée clé d'une arme. */}
-          {(weaponDamageEffects.length > 0 || weaponHitEffects.length > 0) && (
-            <div>
-              <h3 className="font-display uppercase tracking-wider text-blood-300 text-sm mb-2">
-                Attaques
-              </h3>
-              <ul className="space-y-1.5">
-                {weaponDamageEffects.map((e, i) => {
-                  const elKey =
-                    e.elementId >= 0 ? ELEMENT_ID_TO_KEY[e.elementId] : undefined
-                  const icon = elKey ? getElementIcon(elKey) : undefined
-                  return (
-                    <li
-                      key={`dmg-${i}`}
-                      className="flex items-center gap-3 rounded-sm border border-blood-500/40 bg-blood-900/20 px-3 py-2"
-                    >
-                      {icon ? (
-                        <img
-                          src={icon}
-                          alt={e.elementLabel}
-                          className="h-6 w-6 object-contain shrink-0"
-                        />
-                      ) : (
-                        <div className="h-6 w-6 rounded-sm bg-blood-900/40 border border-blood-500/40 shrink-0" />
-                      )}
-                      <span className="flex-1 text-sm font-semibold text-blood-100">
-                        {e.rendered}
+          {/* Ligne 2 : CC en pourcentage + bonus de dégâts critiques +
+              utilisation par tour. Séparés par un tiret fin pour que
+              les blocs soient clairement distincts. */}
+          {(weaponStats.criticalHitProbability != null ||
+            weaponStats.maxCastPerTurn != null) && (
+            <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+              {weaponStats.criticalHitProbability != null && (
+                <div className="flex items-center gap-2">
+                  <span className="font-display text-gold-100">
+                    {critPercent(weaponStats.criticalHitProbability)}%
+                  </span>
+                  {weaponStats.criticalHitBonus != null &&
+                    weaponStats.criticalHitBonus !== 0 && (
+                      <span className="flex items-center gap-1 text-white/80">
+                        (+{weaponStats.criticalHitBonus}
+                        {getCharacteristicIcon(16) && (
+                          <img
+                            src={getCharacteristicIcon(16)}
+                            alt="Dommages"
+                            title="Dommages"
+                            className="h-4 w-4 object-contain"
+                          />
+                        )}
+                        )
                       </span>
-                    </li>
-                  )
-                })}
-                {weaponHitEffects.map((e, i) => (
-                  <li
-                    key={`hit-${i}`}
-                    className="flex items-center gap-3 rounded-sm border border-arcane-500/40 bg-ink-800/40 px-3 py-2"
-                  >
-                    {getCharacteristicIcon(e.characteristicId) ? (
-                      <img
-                        src={getCharacteristicIcon(e.characteristicId)}
-                        alt=""
-                        className="h-5 w-5 object-contain shrink-0"
-                      />
-                    ) : (
-                      <div className="h-5 w-5 rounded-sm bg-ink-900/40 border border-arcane-500/30 shrink-0" />
                     )}
-                    <span
-                      className={`flex-1 text-sm ${
-                        e.isPositive ? 'text-moss-300' : 'text-blood-400 font-bold'
-                      }`}
-                    >
-                      {e.rendered}
-                    </span>
-                  </li>
-                ))}
-              </ul>
+                </div>
+              )}
+              {weaponStats.criticalHitProbability != null &&
+                weaponStats.maxCastPerTurn != null && (
+                  <span className="text-white/30">—</span>
+                )}
+              {weaponStats.maxCastPerTurn != null && (
+                <span className="text-white/85">
+                  {weaponStats.maxCastPerTurn}× par tour
+                </span>
+              )}
             </div>
           )}
+
+          {/* Flags de cast exotiques — affichés seulement si non-null. */}
+          {(weaponStats.castInLine || weaponStats.castInDiagonal) && (
+            <div className="mt-3 flex gap-2 flex-wrap">
+              {weaponStats.castInLine && (
+                <span className="chip border-arcane-500/40 text-arcane-300">
+                  Ligne uniquement
+                </span>
+              )}
+              {weaponStats.castInDiagonal && (
+                <span className="chip border-arcane-500/40 text-arcane-300">
+                  Diagonale uniquement
+                </span>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Section Dommages — séparée de la fiche d'arme. Regroupe les lignes
+          de dégâts élémentaires ET les effets sur hit (vol de PA, de vie, etc.)
+          parce qu'ils sont tous les deux des "conséquences d'un coup". */}
+      {isWeapon && (weaponDamageEffects.length > 0 || weaponHitEffects.length > 0) && (
+        <section className="panel-parchment p-6">
+          <h2 className="font-display uppercase tracking-wider text-blood-300 mb-4">
+            Dommages
+          </h2>
+          <ul className="space-y-2">
+            {weaponDamageEffects.map((e, i) => {
+              // Icône fonction de la "nature" du dégât :
+              //   elemental     → icône de l'élément (Neutre/Terre/Feu/Eau/Air)
+              //   multi-element → multiElement (meilleur élément du lanceur)
+              //   utility       → dmgPoussee (Attire, Repousse…)
+              const icon =
+                e.damageNature === 'elemental'
+                  ? getElementIcon(ELEMENT_ID_TO_KEY[e.elementId])
+                  : e.damageNature === 'multi-element'
+                    ? ELEMENT_ICONS.multiElement
+                    : PUSH_DAMAGE_ICON
+              return (
+                <li
+                  key={`dmg-${i}`}
+                  className="flex items-center gap-3 rounded-sm border border-blood-500/40 bg-blood-900/20 px-3 py-2"
+                >
+                  {icon ? (
+                    <img
+                      src={icon}
+                      alt={e.elementLabel}
+                      className="h-6 w-6 object-contain shrink-0"
+                    />
+                  ) : (
+                    <div className="h-6 w-6 rounded-sm bg-blood-900/40 border border-blood-500/40 shrink-0" />
+                  )}
+                  <span className="flex-1 text-sm font-semibold text-blood-100">
+                    {e.rendered}
+                  </span>
+                </li>
+              )
+            })}
+            {weaponHitEffects.map((e, i) => (
+              <li
+                key={`hit-${i}`}
+                className="flex items-center gap-3 rounded-sm border border-arcane-500/30 bg-ink-800/40 px-3 py-2"
+              >
+                {getCharacteristicIcon(e.characteristicId) ? (
+                  <img
+                    src={getCharacteristicIcon(e.characteristicId)}
+                    alt=""
+                    className="h-5 w-5 object-contain shrink-0"
+                  />
+                ) : (
+                  <div className="h-5 w-5 rounded-sm bg-ink-900/40 border border-arcane-500/30 shrink-0" />
+                )}
+                <span
+                  className={`flex-1 text-sm ${
+                    e.isPositive ? 'text-moss-300' : 'text-blood-400 font-bold'
+                  }`}
+                >
+                  {e.rendered}
+                </span>
+              </li>
+            ))}
+          </ul>
         </section>
       )}
 
@@ -336,7 +407,7 @@ export function ItemDetailPage() {
       ) : formatted.length > 0 ? (
         <section className="panel-parchment p-6">
           <h2 className="font-display uppercase tracking-wider text-gold-100 mb-4">
-            Stats <span className="text-gold-300/60 text-sm">({formatted.length})</span>
+            Effets <span className="text-gold-300/60 text-sm">({formatted.length})</span>
           </h2>
           <div className="grid gap-2 md:grid-cols-2">
             {[...positives, ...negatives].map((e, i) => {
@@ -480,19 +551,57 @@ export function ItemDetailPage() {
   )
 }
 
-function WeaponStat({
+/**
+ * Ligne inline "Label: valeur [icône]" utilisée dans la fiche d'arme.
+ * Le label est en petit caps mono (discret), la valeur en display (punch),
+ * et l'icône remplace l'abréviation (PA, PO) qui serait redondante.
+ */
+function InlineWeaponStat({
   label,
   value,
+  icon,
+  iconAlt,
 }: {
   label: string
   value: number | string | undefined | null
+  icon?: string
+  iconAlt?: string
 }) {
+  if (value == null || value === '') return null
   return (
-    <div className="rounded-sm border border-gold-800/40 bg-ink-800/40 px-3 py-2">
-      <div className="text-[10px] font-mono uppercase tracking-wider text-gold-300/70">{label}</div>
-      <div className="mt-0.5 font-display text-lg text-gold-100">{value ?? '—'}</div>
+    <div className="flex items-center gap-2">
+      <span className="text-white/70 font-mono text-[11px] uppercase tracking-wider">
+        {label}:
+      </span>
+      <span className="font-display text-white/95">{value}</span>
+      {icon && (
+        <img
+          src={icon}
+          alt={iconAlt ?? ''}
+          title={iconAlt}
+          className="h-5 w-5 object-contain"
+        />
+      )}
     </div>
   )
+}
+
+/**
+ * Formate la probabilité de CC Dofus.
+ *
+ * Depuis Dofus 3, `criticalHitProbability` stocke DIRECTEMENT le pourcentage
+ * de CC de base (ex: Baguette Range = 5 → 5% base). Pas d'inversion `1/N` à
+ * faire, contrairement à l'ancien système 2.x. On normalise juste le
+ * formatage (pas de `.0` résiduel).
+ *
+ * Cas confirmés sur items lvl 200 de Dofus 3.x : Baguette Range (5) = 5%.
+ */
+function critPercent(probability: number): string {
+  if (!probability || probability <= 0) return '0'
+  // Toujours entier pour des valeurs entières, sinon 1 décimale sans `.0`.
+  return Number.isInteger(probability)
+    ? String(probability)
+    : probability.toFixed(1).replace(/\.0$/, '')
 }
 
 /**

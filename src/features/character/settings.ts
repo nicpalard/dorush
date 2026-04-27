@@ -6,50 +6,45 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '@/db/schema'
 
 export interface CharacterSettings {
-  level: number          // niveau actuel, 1-200
   breedId?: number       // classe jouée (optionnel)
+  /** Bonus % global d'XP (Almanax + zone hebdo + abo). Ex: 5 = +5 %. */
+  xpBonus?: number
 }
 
 const KEY = 'character.settings'
-const DEFAULT: CharacterSettings = { level: 200 }
+
+function readSettings(v: Partial<CharacterSettings> | null | undefined): CharacterSettings {
+  return {
+    breedId: v?.breedId as number | undefined,
+    xpBonus: clampNonNeg(v?.xpBonus as number | undefined),
+  }
+}
 
 export async function getCharacterSettings(): Promise<CharacterSettings> {
   const entry = await db.kvStore.get(KEY)
-  if (!entry) return DEFAULT
-  const v = entry.value as Partial<CharacterSettings> | null
-  return {
-    level: clampLevel((v?.level as number | undefined) ?? DEFAULT.level),
-    breedId: v?.breedId as number | undefined,
-  }
+  return readSettings(entry?.value as Partial<CharacterSettings> | null)
 }
 
 export async function setCharacterSettings(patch: Partial<CharacterSettings>): Promise<void> {
   const current = await getCharacterSettings()
-  const next: CharacterSettings = {
-    ...current,
-    ...patch,
-    level: clampLevel(patch.level ?? current.level),
-  }
+  const next: CharacterSettings = readSettings({ ...current, ...patch })
   await db.kvStore.put({ key: KEY, value: next })
 }
 
-function clampLevel(n: number): number {
-  if (!Number.isFinite(n)) return DEFAULT.level
-  return Math.max(1, Math.min(200, Math.floor(n)))
+function clampNonNeg(n: number | undefined): number {
+  if (n == null || !Number.isFinite(n) || n < 0) return 0
+  return Math.floor(n)
 }
 
 /** Hook live : re-render quand les réglages changent. */
 export function useCharacterSettings(): CharacterSettings {
   const entry = useLiveQuery(() => db.kvStore.get(KEY), [])
-  const v = entry?.value as Partial<CharacterSettings> | null | undefined
-  if (!v) return DEFAULT
-  return {
-    level: clampLevel((v.level as number | undefined) ?? DEFAULT.level),
-    breedId: v.breedId as number | undefined,
-  }
+  return readSettings(entry?.value as Partial<CharacterSettings> | null)
 }
 
-/** Shortcut : niveau courant uniquement. */
-export function useCharacterLevel(): number {
-  return useCharacterSettings().level
-}
+/**
+ * Niveau utilisé pour le calcul d'XP des succès. Toujours 200 (max) :
+ * on affiche le potentiel max des récompenses, indépendamment du niveau
+ * réel du perso (qui n'est plus stocké globalement).
+ */
+export const ACHIEVEMENT_REFERENCE_LEVEL = 200

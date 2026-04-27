@@ -1,5 +1,6 @@
 import { db, type DofusEntity, type MonsterDrop, type MonsterGrade } from '@/db/schema'
 import { toFr } from '@/lib/i18n'
+import { stripEntityPlaceholders } from '@/features/entities/placeholders'
 
 type AnyRecord = Record<string, unknown>
 
@@ -14,15 +15,17 @@ export interface ResourceSpec {
 function base(raw: AnyRecord): DofusEntity {
   // Certaines ressources DofusDB n'ont pas de champ `name` et utilisent
   // `shortName` / `longName` (ex: breeds = classes, spell-types).
-  const name =
+  const rawName =
     toFr(raw.name as never) ??
     toFr(raw.shortName as never) ??
     toFr(raw.longName as never)
   return {
     id: Number(raw.id),
     slug: raw.slug as string | undefined,
-    name,
-    description: toFr(raw.description as never),
+    // Strip des placeholders `{{meta::text}}` → texte nu, au sync (UI reste
+    // agnostique de cette syntaxe DofusDB).
+    name: stripEntityPlaceholders(rawName),
+    description: stripEntityPlaceholders(toFr(raw.description as never)),
     img: raw.img as string | undefined,
     updatedAt: raw.updatedAt as string | undefined,
     raw,
@@ -92,6 +95,7 @@ export const RESOURCES: ResourceSpec[] = [
         spellIds: asNumberArray(raw.spells),
         drops: asDrops(raw.drops),
         grades,
+        look: raw.look as string | undefined,
       }
     },
   },
@@ -261,6 +265,8 @@ export const RESOURCES: ResourceSpec[] = [
       boost: raw.boost as boolean | undefined,
       active: raw.active as boolean | undefined,
       effectPowerRate: raw.effectPowerRate as number | undefined,
+      useDice: raw.useDice as boolean | undefined,
+      elementId: raw.elementId as number | undefined,
     }),
   },
   {
@@ -290,14 +296,23 @@ export const RESOURCES: ResourceSpec[] = [
     endpoint: 'achievements',
     table: 'achievements',
     icon: '🏆',
-    getRow: (raw) => ({
-      ...base(raw),
-      categoryId: raw.categoryId as number | undefined,
-      level: raw.level as number | undefined,
-      points: raw.points as number | undefined,
-      objectiveIds: asNumberArray(raw.objectiveIds),
-      rewardIds: asNumberArray(raw.rewardIds),
-    }),
+    getRow: (raw) => {
+      // `raw.need.achievements` = liste des succès dont la complétion est
+      // requise pour valider celui-ci. Présent uniquement sur les méta-succès
+      // (ex: 771 qui agrège 487/571/574). Stocké à plat pour requêter par
+      // index multi-entry sans replonger dans `raw`.
+      const need = raw.need as { achievements?: unknown } | undefined
+      const needsAchievementIds = asNumberArray(need?.achievements)
+      return {
+        ...base(raw),
+        categoryId: raw.categoryId as number | undefined,
+        level: raw.level as number | undefined,
+        points: raw.points as number | undefined,
+        objectiveIds: asNumberArray(raw.objectiveIds),
+        rewardIds: asNumberArray(raw.rewardIds),
+        ...(needsAchievementIds.length > 0 ? { needsAchievementIds } : {}),
+      }
+    },
   },
   {
     key: 'spell-variants',
@@ -308,6 +323,30 @@ export const RESOURCES: ResourceSpec[] = [
       ...base(raw),
       breedId: raw.breedId as number | undefined,
       spellIds: asNumberArray(raw.spellIds),
+    }),
+  },
+  {
+    key: 'spell-states',
+    endpoint: 'spell-states',
+    table: 'spellStates',
+    icon: '🔖',
+    getRow: (raw) => ({
+      ...base(raw),
+      effectsIds: asNumberArray(raw.effectsIds),
+      preventsSpellCast: raw.preventsSpellCast as boolean | undefined,
+      preventsFight: raw.preventsFight as boolean | undefined,
+      invulnerable: raw.invulnerable as boolean | undefined,
+      invulnerableMelee: raw.invulnerableMelee as boolean | undefined,
+      invulnerableRange: raw.invulnerableRange as boolean | undefined,
+      cantBeMoved: raw.cantBeMoved as boolean | undefined,
+      cantBePushed: raw.cantBePushed as boolean | undefined,
+      cantDealDamage: raw.cantDealDamage as boolean | undefined,
+      cantSwitchPosition: raw.cantSwitchPosition as boolean | undefined,
+      cantTackle: raw.cantTackle as boolean | undefined,
+      cantBeTackled: raw.cantBeTackled as boolean | undefined,
+      incurable: raw.incurable as boolean | undefined,
+      isSilent: raw.isSilent as boolean | undefined,
+      isMainState: raw.isMainState as boolean | undefined,
     }),
   },
   {

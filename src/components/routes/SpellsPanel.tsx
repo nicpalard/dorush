@@ -7,14 +7,7 @@ import type { Stuff } from '@/db/schema'
 import { useBestSpellsForStuff } from '@/features/spells/hooks'
 import type { Element } from '@/features/spells/parseEffects'
 import { SpellScoreTooltip } from './SpellScoreTooltip'
-
-const ELEMENT_LABEL: Record<Element, string> = {
-  fire:    'Feu',
-  earth:   'Terre',
-  water:   'Eau',
-  air:     'Air',
-  neutral: 'Neutre',
-}
+import { spellElementToKey, useElementLabels } from '@/features/elements/labels'
 
 const ELEMENT_COLOR: Record<Element, string> = {
   fire:    'text-[#e07a4a] border-[#e07a4a]/40',
@@ -37,6 +30,7 @@ interface Props {
 
 export function SpellsPanel({ stuff, breedId, topN = 8 }: Props) {
   const rows = useBestSpellsForStuff(stuff, breedId, topN)
+  const elementLabels = useElementLabels()
 
   if (breedId == null) {
     return (
@@ -86,7 +80,7 @@ export function SpellsPanel({ stuff, breedId, topN = 8 }: Props) {
                   <div className="text-[10px] font-mono text-white/50 flex items-center gap-2">
                     <span>{score.apCost}PA ×{score.castsPerTurn}</span>
                     <span className={`${ELEMENT_COLOR[el].split(' ')[0]}`}>
-                      {ELEMENT_LABEL[el]}
+                      {elementLabels[spellElementToKey(el)]}
                     </span>
                     {score.isAoe && <span className="text-arcane-300">AoE</span>}
                   </div>

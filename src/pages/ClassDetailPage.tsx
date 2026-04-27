@@ -1,7 +1,6 @@
 import { Link, useParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, type Spell } from '@/db/schema'
-import { useCharacterLevel } from '@/features/character/settings'
 
 export function ClassDetailPage() {
   const { id } = useParams()
@@ -66,7 +65,8 @@ export function ClassDetailPage() {
     new Map<number, number[]>(),
   )
 
-  const playerLevel = useCharacterLevel()
+  // Vue classe au niveau max (200) — pas de gating perso, on montre tout.
+  const playerLevel = 200
 
   // Tri des paires par niveau d'obtention (le plus bas entre standard et
   // variante, tous grades confondus). La paire reste liée.

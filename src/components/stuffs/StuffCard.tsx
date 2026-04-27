@@ -11,8 +11,10 @@
 import { Link, useNavigate } from 'react-router-dom'
 import { db, type Stuff } from '@/db/schema'
 import cardBackground from '@/assets/background.webp'
-import { SLOT_POSITION, type StuffSlotId } from '@/features/stuffs/slots'
+import { isDofusSlot, SLOT_POSITION, type StuffSlotId } from '@/features/stuffs/slots'
+import { getSlotPlaceholderIcon } from '@/assets/icons/inventorySlots'
 import { useStuffBonuses } from '@/features/stuffs/aggregate'
+import { useEffectiveStuffLevel } from '@/features/stuffs/level'
 import {
   BASE_INVOCATIONS,
   basePaAtLevel,
@@ -108,7 +110,9 @@ export function StuffCard({
     [effectiveBreedId],
   )
   const itemsBonus = bonuses.byCharId
-  const effectiveLevel = stuff.targetLevel ?? 200
+  // Niveau effectif = max(item.level) parmi les items équipés. 0 si rien.
+  const derivedLevel = useEffectiveStuffLevel(stuff)
+  const effectiveLevel = derivedLevel > 0 ? derivedLevel : 200
   const alterationOn = stuff.alterationEnabled !== false
   const altBonus = alterationOn ? 1 : 0
 
@@ -198,13 +202,13 @@ export function StuffCard({
           >
             {stuff.name}
           </h2>
-          {stuff.targetLevel != null && (
+          {derivedLevel > 0 && (
             <div
-              className={`mt-0.5 text-[11px] font-mono uppercase tracking-wider text-arcane-300 ${
+              className={`mt-0.5 text-[11px] uppercase tracking-wider text-arcane-300 ${
                 caracsMode === 'compact' ? '' : 'text-center'
               }`}
             >
-              Niv. {stuff.targetLevel}
+              Niv. {derivedLevel}
             </div>
           )}
         </div>
@@ -251,9 +255,9 @@ export function StuffCard({
         </div>
 
         {/* Colonne 2 : slots de gauche (chapeau, cape, arme, bouclier, familier) */}
-        <div className="flex flex-col gap-1.5">
+        <div className="flex flex-col gap-1.5 ml-3">
           {CARD_LEFT_SLOTS.map((slotId) => (
-            <CardItemSlot key={slotId} itemId={stuff.slots[slotId]} criterionContext={criterionContext} />
+            <CardItemSlot key={slotId} slotId={slotId} itemId={stuff.slots[slotId]} criterionContext={criterionContext} />
           ))}
         </div>
 
@@ -267,7 +271,7 @@ export function StuffCard({
               <img
                 src={renderUrl}
                 alt={renderBreed?.name ?? 'Avatar'}
-                className="h-64 w-64 max-w-none object-contain -translate-x-3"
+                className="h-64 w-64 max-w-none object-contain -translate-x-3 scale-90"
                 loading="lazy"
               />
             </div>
@@ -319,14 +323,14 @@ export function StuffCard({
         {/* Colonne 4 : slots de droite (amulette, anneaux, ceinture, bottes) */}
         <div className="flex flex-col gap-1.5">
           {CARD_RIGHT_SLOTS.map((slotId) => (
-            <CardItemSlot key={slotId} itemId={stuff.slots[slotId]} criterionContext={criterionContext} />
+            <CardItemSlot key={slotId} slotId={slotId} itemId={stuff.slots[slotId]} criterionContext={criterionContext} />
           ))}
         </div>
 
         {/* Colonne 5 : dofus verticaux */}
-        <div className="flex flex-col gap-1.5">
+        <div className="flex flex-col gap-1.5 ml-3">
           {CARD_DOFUS_SLOTS.map((slotId) => (
-            <CardItemSlot key={slotId} itemId={stuff.slots[slotId]} criterionContext={criterionContext} />
+            <CardItemSlot key={slotId} slotId={slotId} itemId={stuff.slots[slotId]} criterionContext={criterionContext} />
           ))}
         </div>
       </div>
@@ -400,9 +404,11 @@ export function StuffCard({
 /* ---------- Sub-composants ---------- */
 
 function CardItemSlot({
+  slotId,
   itemId,
   criterionContext,
 }: {
+  slotId: StuffSlotId
   itemId: number | undefined
   criterionContext: CriterionContext
 }) {
@@ -422,11 +428,26 @@ function CardItemSlot({
 
   return (
     <div
-      className={`h-10 w-10 rounded-sm flex items-center justify-center overflow-hidden p-0.5 ${cls}`}
+      className={`h-[42px] w-[42px] rounded-sm flex items-center justify-center overflow-hidden p-0.5 ${cls}`}
       title={failed ? 'Critère d\u2019équipement non respecté' : undefined}
     >
-      {item?.img && (
+      {item?.img ? (
         <img src={item.img} alt="" className="w-full h-full object-contain" />
+      ) : (
+        <span
+          aria-hidden
+          className={`${isDofusSlot(slotId) ? 'w-5/6 h-5/6' : 'w-3/4 h-3/4'} bg-ink-900/80`}
+          style={{
+            WebkitMaskImage: `url(${getSlotPlaceholderIcon(slotId)})`,
+            maskImage: `url(${getSlotPlaceholderIcon(slotId)})`,
+            WebkitMaskSize: 'contain',
+            maskSize: 'contain',
+            WebkitMaskRepeat: 'no-repeat',
+            maskRepeat: 'no-repeat',
+            WebkitMaskPosition: 'center',
+            maskPosition: 'center',
+          }}
+        />
       )}
     </div>
   )

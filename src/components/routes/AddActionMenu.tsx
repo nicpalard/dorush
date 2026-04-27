@@ -2,12 +2,12 @@
 // depuis le bouton "+". Une fois un kind choisi, un form inline s'affiche
 // juste en dessous (ou la modale s'ouvre pour dungeon-achievements).
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { useLiveQuery } from 'dexie-react-hooks'
-import { db, type StepActionInput, type StepActionKind } from '@/db/schema'
+import { useEffect, useState, type ReactNode } from 'react'
+import { type StepActionInput, type StepActionKind } from '@/db/schema'
 import { DungeonPickerModal } from './DungeonPickerModal'
 import { StuffPickerModal } from './StuffPickerModal'
 import { BreedPickerModal } from './BreedPickerModal'
+import { ZonePickerModal } from './ZonePickerModal'
 import {
   ACTION_KINDS,
   getActionIcon,
@@ -25,6 +25,7 @@ export function AddActionMenu({ onCreate, onCancel, contextLevel }: Props) {
   const [dungeonModalOpen, setDungeonModalOpen] = useState(false)
   const [stuffModalOpen, setStuffModalOpen] = useState(false)
   const [breedModalOpen, setBreedModalOpen] = useState(false)
+  const [zoneModalOpen, setZoneModalOpen] = useState(false)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -86,6 +87,27 @@ export function AddActionMenu({ onCreate, onCancel, contextLevel }: Props) {
     )
   }
 
+  if (zoneModalOpen) {
+    return (
+      <ZonePickerModal
+        contextLevel={contextLevel}
+        onCancel={() => {
+          setZoneModalOpen(false)
+          onCancel()
+        }}
+        onConfirm={({ subareaId, durationMin, targetLevel }) => {
+          onCreate({
+            kind: 'farm-area',
+            subareaId,
+            ...(durationMin != null ? { durationMin } : {}),
+            ...(targetLevel != null ? { targetLevel } : {}),
+          })
+          setZoneModalOpen(false)
+        }}
+      />
+    )
+  }
+
   if (kind == null) {
     return (
       <div className="flex items-center gap-2 flex-wrap">
@@ -97,6 +119,7 @@ export function AddActionMenu({ onCreate, onCancel, contextLevel }: Props) {
               if (k === 'dungeon-achievements') setDungeonModalOpen(true)
               else if (k === 'equip-stuff') setStuffModalOpen(true)
               else if (k === 'change-breed') setBreedModalOpen(true)
+              else if (k === 'farm-area') setZoneModalOpen(true)
               else setKind(k)
             }}
             title={getActionLabel(k)}
@@ -139,7 +162,6 @@ export function AddActionMenu({ onCreate, onCancel, contextLevel }: Props) {
           ✕
         </button>
       </div>
-      {kind === 'farm-area'    && <FarmAreaForm    onCreate={onCreate} />}
       {kind === 'travel-to'    && <TravelToForm    onCreate={onCreate} />}
       {kind === 'reach-level'  && <ReachLevelForm  onCreate={onCreate} />}
     </div>
@@ -147,41 +169,6 @@ export function AddActionMenu({ onCreate, onCancel, contextLevel }: Props) {
 }
 
 /* ---------- Helpers communs ---------- */
-
-function EntitySelect({
-  value,
-  onChange,
-  options,
-  placeholder,
-}: {
-  value: number | string | ''
-  onChange: (v: number | string) => void
-  options: Array<{ id: number | string; name: string }>
-  placeholder: string
-}) {
-  return (
-    <select
-      value={value === '' ? '' : String(value)}
-      onChange={(e) => {
-        const v = e.target.value
-        const asNum = Number(v)
-        onChange(
-          Number.isFinite(asNum) && !Number.isNaN(asNum) && /^\d+$/.test(v) ? asNum : v,
-        )
-      }}
-      className="w-full bg-ink-900 border border-gold-800/60 rounded-sm px-2 py-1.5 text-sm text-white focus:outline-none focus:border-gold-500"
-    >
-      <option value="" disabled>
-        {placeholder}
-      </option>
-      {options.map((o) => (
-        <option key={o.id} value={String(o.id)}>
-          {o.name}
-        </option>
-      ))}
-    </select>
-  )
-}
 
 function PrimaryBtn({
   onClick,
@@ -204,56 +191,6 @@ function PrimaryBtn({
 }
 
 /* ---------- Forms ---------- */
-
-function FarmAreaForm({ onCreate }: { onCreate: (a: StepActionInput) => void }) {
-  const subareas = useLiveQuery(() => db.subareas.orderBy('name').toArray(), [], [])
-  const [subareaId, setSubareaId] = useState<number | ''>('')
-  const [duration, setDuration] = useState<string>('')
-  const [query, setQuery] = useState('')
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    const arr = (subareas ?? []).filter((s) => (s.name ?? '').toLowerCase().includes(q))
-    return arr.slice(0, 100)
-  }, [subareas, query])
-
-  return (
-    <div className="space-y-2">
-      <input
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-        placeholder="Filtrer les zones…"
-        className="w-full bg-ink-900 border border-gold-800/60 rounded-sm px-2 py-1.5 text-sm text-white/90 focus:outline-none focus:border-gold-500"
-      />
-      <EntitySelect
-        value={subareaId}
-        onChange={(v) => setSubareaId(Number(v))}
-        options={filtered.map((s) => ({ id: s.id, name: s.name ?? `#${s.id}` }))}
-        placeholder="Choisir une zone…"
-      />
-      <input
-        type="text"
-        inputMode="numeric"
-        value={duration}
-        onChange={(e) => setDuration(e.target.value.replace(/[^\d]/g, ''))}
-        placeholder="Durée estimée (min, optionnel)"
-        className="w-full bg-ink-900 border border-gold-800/60 rounded-sm px-2 py-1.5 text-sm text-white/90 placeholder:text-white/30 focus:outline-none focus:border-gold-500"
-      />
-      <PrimaryBtn
-        disabled={subareaId === ''}
-        onClick={() => {
-          if (subareaId === '') return
-          onCreate({
-            kind: 'farm-area',
-            subareaId: Number(subareaId),
-            ...(duration ? { durationMin: Number(duration) } : {}),
-          })
-        }}
-      >
-        Ajouter
-      </PrimaryBtn>
-    </div>
-  )
-}
 
 function TravelToForm({ onCreate }: { onCreate: (a: StepActionInput) => void }) {
   const [x, setX] = useState<string>('')

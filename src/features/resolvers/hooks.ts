@@ -186,6 +186,13 @@ export function useDungeonBoss(dungeonMonsterIds: number[] | undefined) {
  * crypte (y compris ceux sans flag `d` dans le criterion).
  *
  * Fallback sur `dungeonMonsterIds` si le donjon n'a pas de subareaId.
+ *
+ * **Méta-succès** : on enrichit ensuite la liste avec les succès agrégés
+ * (`needsAchievementIds.length > 0`) dont *toutes* les dépendances tombent
+ * dans le pool atomique trouvé. Règle stricte : un méta cross-donjon n'est
+ * jamais surfacé dans aucun des donjons individuels (évite le bruit). Les
+ * métas sont concaténés à la fin, identifiables côté consommateur via
+ * `needsAchievementIds`.
  */
 export function useDungeonAchievements(dungeon: {
   monsterIds?: number[]
@@ -218,16 +225,43 @@ export function useDungeonAchievements(dungeon: {
         .anyOf(candidateMonsterIds)
         .toArray()
 
-      const achIds = [
+      const atomicIds = [
         ...new Set(
           objs.map((o) => o.achievementId).filter((x): x is number => x != null),
         ),
       ]
-      if (achIds.length === 0) return []
+      if (atomicIds.length === 0) return []
 
-      const achs = await db.achievements.where('id').anyOf(achIds).toArray()
-      achs.sort((a, b) => (b.points ?? 0) - (a.points ?? 0) || (b.level ?? 0) - (a.level ?? 0))
-      return achs
+      const atomicAchs = await db.achievements.where('id').anyOf(atomicIds).toArray()
+      atomicAchs.sort(
+        (a, b) => (b.points ?? 0) - (a.points ?? 0) || (b.level ?? 0) - (a.level ?? 0),
+      )
+
+      // 3. Méta-succès — uniquement ceux dont *toutes* les deps appartiennent
+      //    au pool atomique. Indexé sur `*needsAchievementIds`, donc anyOf est
+      //    rapide ; le filtre subset post-query est en O(deps × atomicIds.size).
+      //    ⚠ `anyOf` sur un index multi-entry renvoie la *même* row une fois
+      //    par clé qui match : un méta avec 3 deps toutes présentes apparaît
+      //    3 fois. On dédupe par id avant le filtre.
+      const atomicSet = new Set(atomicIds)
+      const metaCandidatesRaw = await db.achievements
+        .where('needsAchievementIds')
+        .anyOf(atomicIds)
+        .toArray()
+        .catch(() => [])
+      const metaCandidatesById = new Map<number, (typeof metaCandidatesRaw)[number]>()
+      for (const m of metaCandidatesRaw) metaCandidatesById.set(m.id, m)
+      const metas = [...metaCandidatesById.values()].filter((m) => {
+        const needs = m.needsAchievementIds
+        // Doit avoir au moins 1 dep ET toutes les deps doivent être dans le pool.
+        if (!needs || needs.length === 0) return false
+        // Évite de retourner un méta déjà présent dans les atomiques.
+        if (atomicSet.has(m.id)) return false
+        return needs.every((id) => atomicSet.has(id))
+      })
+      metas.sort((a, b) => (b.points ?? 0) - (a.points ?? 0) || (b.level ?? 0) - (a.level ?? 0))
+
+      return [...atomicAchs, ...metas]
     },
     [subareaId, monsterIdsKey],
     [],

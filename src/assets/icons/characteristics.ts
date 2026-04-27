@@ -34,6 +34,15 @@ import feu from '../img/feu.png'
 import terre from '../img/terre.png'
 import neutre from '../img/neutre.png'
 import invo from '../img/invo.png'
+import resAir from '../img/resAir.png'
+import resEau from '../img/resEau.png'
+import resFeu from '../img/resFeu.png'
+import resNeutre from '../img/resNeutre.png'
+import resTerre from '../img/resTerre.png'
+import resCrit from '../img/resCrit.png'
+import resPoussee from '../img/resPoussee.png'
+import doPiege from '../img/doPiege.png'
+import puiPiege from '../img/puiPiege.png'
 
 /**
  * Mapping par ID de caractéristique DofusDB (endpoint /characteristics).
@@ -65,9 +74,9 @@ export const CHARACTERISTIC_ICONS: Record<number, string> = {
 
   // Dommages / résistances par type d'attaque
   84: dmgPoussee,    // Poussée (flat)
-  85: dmgPoussee,    // Poussée réduction
+  85: resPoussee,    // Poussée réduction
   86: dmgCritique,   // Dommages critiques (flat)
-  87: dmgCritique,   // Critiques (fixe, réduction)
+  87: resCrit,       // Critiques (fixe, réduction)
   98: dmgSort,       // Dommages sorts %
   120: dmgDistance,  // Distance % (bonus)
   121: dmgDistance,  // Distance % (reçus)
@@ -79,19 +88,20 @@ export const CHARACTERISTIC_ICONS: Record<number, string> = {
   142: dmgArme,      // Armes % (reçus)
   158: dmgPoussee,   // Poussée %
 
-  // Résistances élémentaires (%)
-  33: terre,         // Résistance Terre (%)
-  34: feu,           // Résistance Feu (%)
-  35: eau,           // Résistance Eau (%)
-  36: air,           // Résistance Air (%)
-  37: neutre,        // Résistance Neutre (%)
+  // Résistances élémentaires (%) — icônes dédiées res*.
+  33: resTerre,      // Résistance Terre (%)
+  34: resFeu,        // Résistance Feu (%)
+  35: resEau,        // Résistance Eau (%)
+  36: resAir,        // Résistance Air (%)
+  37: resNeutre,     // Résistance Neutre (%)
 
-  // Résistance fixes
-  54: terre,
-  55: feu,
-  56: eau,
-  57: air,
-  58: neutre,
+  // Résistance fixes — même mapping que les % (la sémantique "résistance"
+  // est portée par l'icône, le format flat/% est une autre dimension).
+  54: resTerre,
+  55: resFeu,
+  56: resEau,
+  57: resAir,
+  58: resNeutre,
 
   40: pod,           // Pods
   44: initiative,    // Initiative
@@ -99,8 +109,8 @@ export const CHARACTERISTIC_ICONS: Record<number, string> = {
   50: dmgArme,       // Dégâts reflétés (approx)
 
   // Marqueurs spécifiques (retraits/tacle/fuite/etc.) — IDs à confirmer
-  69: dmgPoussee, // Puissance Pièges %
-  70: dmgPoussee, // Dommages Pièges (flat) — pas d'icône dédiée, fallback visuel
+  69: puiPiege,   // Puissance Pièges %
+  70: doPiege,    // Dommages Pièges (flat)
   78: fuite,
   79: tacle, 
   82: retraitPA,
@@ -139,6 +149,19 @@ export const CHARACTERISTIC_ICONS_BY_KEYWORD: Record<string, string> = {
   dispellable,
   turn,
   air, eau, feu, terre, neutre,
+
+  // Résistances élémentaires + critique/poussée (keys par mot-clé)
+  resair: resAir, 'res-air': resAir, resistanceair: resAir,
+  reseau: resEau, 'res-eau': resEau, resistanceeau: resEau,
+  resfeu: resFeu, 'res-feu': resFeu, resistancefeu: resFeu,
+  resneutre: resNeutre, 'res-neutre': resNeutre, resistanceneutre: resNeutre,
+  resterre: resTerre, 'res-terre': resTerre, resistanceterre: resTerre,
+  rescrit: resCrit, 'res-crit': resCrit, resistancecritique: resCrit,
+  respoussee: resPoussee, 'res-poussee': resPoussee, resistancepoussee: resPoussee,
+
+  // Pièges
+  dopiege: doPiege, 'do-piege': doPiege, dommagespieges: doPiege,
+  puipiege: puiPiege, 'pui-piege': puiPiege, puissancepieges: puiPiege,
 }
 
 export function getCharacteristicIcon(id: number | undefined, keyword?: string): string | undefined {

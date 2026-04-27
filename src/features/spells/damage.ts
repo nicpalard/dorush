@@ -78,9 +78,23 @@ export function buildDamageContext(
 }
 
 /** Dégât moyen infligé par un effet "damage" ou "lifesteal" avec un contexte. */
+/**
+ * Range de dégâts d'un effet : convention DofusDB diceNum=min, diceSide=max.
+ * Si diceSide=0 → mono-valeur (= diceNum). Évite la moyenne erronée
+ * `(diceNum + 0) / 2 = diceNum/2` qu'on aurait sans cette normalisation.
+ */
+function damageRange(
+  effect: ParsedEffect & { kind: 'damage' | 'lifesteal' },
+): { min: number; max: number } {
+  const min = effect.diceNum
+  const max = effect.diceSide > 0 ? effect.diceSide : effect.diceNum
+  return { min, max }
+}
+
 function effectAvgDamage(effect: ParsedEffect, ctx: DamageContext): number {
   if (effect.kind !== 'damage' && effect.kind !== 'lifesteal') return 0
-  const base = (effect.min + effect.max) / 2
+  const { min, max } = damageRange(effect)
+  const base = (min + max) / 2
   const carac = ctx.carac[effect.element]
   const flat = ctx.flatElem[effect.element]
   return base * (1 + carac / 100) + flat
@@ -152,15 +166,16 @@ export function scoreSpellLevel(
   let avgNoCrit = 0
   for (const e of parsed.normal) {
     if (e.kind !== 'damage' && e.kind !== 'lifesteal') continue
-    const baseAvg = (e.min + e.max) / 2
+    const { min, max } = damageRange(e)
+    const baseAvg = (min + max) / 2
     const carac = ctx.carac[e.element]
     const flat = ctx.flatElem[e.element]
     const avgNormal = baseAvg * (1 + carac / 100) + flat
     avgNoCrit += avgNormal
     breakdown.push({
       element: e.element,
-      min: e.min,
-      max: e.max,
+      min,
+      max,
       baseAvg,
       carac,
       flat,
@@ -172,15 +187,16 @@ export function scoreSpellLevel(
   let avgCritRaw = 0
   for (const e of parsed.critical) {
     if (e.kind !== 'damage' && e.kind !== 'lifesteal') continue
-    const baseAvg = (e.min + e.max) / 2
+    const { min, max } = damageRange(e)
+    const baseAvg = (min + max) / 2
     const carac = ctx.carac[e.element]
     const flat = ctx.flatElem[e.element]
     const avgCritVal = baseAvg * (1 + carac / 100) + flat
     avgCritRaw += avgCritVal
     breakdown.push({
       element: e.element,
-      min: e.min,
-      max: e.max,
+      min,
+      max,
       baseAvg,
       carac,
       flat,

@@ -1,182 +1,184 @@
-// Construction du snapshot d'items pour l'optimiseur.
+// Construction du snapshot d'items pour le solveur (itération 1 : naïf).
 //
-// Lit Dexie une seule fois, pré-calcule pour chaque item candidat son vecteur
-// de bonus et son isolatedScore, puis filtre :
-//   1. Niveau ≤ maxLevel
-//   2. superType compatible avec le slot
-//   3. Criterion statiquement faisable (level + PA/PM approximatifs)
-//   4. Pareto-pruning : on garde top-K par isolatedScore PLUS tous les items
-//      appartenant à un set qui a ≥ 2 items dans le pool final.
-//
-// Les items de set sont précieux : même avec un isolatedScore faible, ils
-// peuvent débloquer un gros bonus de panoplie. On les préserve donc.
+// Stratégie : on charge TOUS les items éligibles (level + superType + non
+// impossibles), pré-calcule leur vecteur de bonus, et on les passe tous au
+// solveur sans pruning. Le greedy est rapide donc on peut se le permettre,
+// et ça nous évite de risquer d'éjecter prématurément un item gagnant.
+// Pareto-pruning sera ajouté plus tard si performance pose problème.
 
 import { db } from '@/db/schema'
 import { accumulateEffects } from '@/features/stuffs/aggregate'
 import type { RawItemEffect } from '@/features/items/effects'
-import { SLOTS, type StuffSlotId } from '@/features/stuffs/slots'
-import {
-  scoreOfVector,
-  type BonusVector,
-  type CandidateItem,
-  type SetSnapshot,
-  type Snapshot,
-} from './solver'
-import type { OptimizeConstraints, ScoreConfig } from './types'
+import { isTypeAllowedAtSlot, SLOTS, type StuffSlotId } from '@/features/stuffs/slots'
+import { isImpossibleItem } from './exclude'
+import type { OptimizeParams } from './params'
+import type { BonusVector } from './types'
 
-export async function buildSnapshot(params: {
-  score: ScoreConfig
-  constraints: OptimizeConstraints
-}): Promise<Snapshot> {
-  const { score, constraints } = params
+export interface CandidateItem {
+  id: number
+  name: string
+  level: number
+  superTypeId: number
+  /** TypeId DofusDB — utile pour les règles de placement par slot
+   *  (cf. `isTypeAllowedAtSlot`, ex: prysmaradite typeId 217 → slot dofus1
+   *  uniquement). Conservé sur le candidat pour ne pas re-fetch côté solveur. */
+  typeId?: number
+  itemSetId?: number
+  bonus: BonusVector
+  /** Criterion brut DofusDB (pas encore parsé). Évalué au moment du choix
+   *  contre le contexte courant (level + stats cumulées + sets actifs). */
+  criterion?: string
+}
 
-  const [allItems, effectsRows, allSets] = await Promise.all([
-    db.items.where('level').belowOrEqual(constraints.maxLevel).toArray(),
+export interface SetSnapshot {
+  setId: number
+  /** tiers[k] = bonus du tier "k+2 items" (DofusDB indexe à partir de
+   *  effects[1] = bonus à 2 items, donc tiers[0] = bonus à 2 items). */
+  tiers: BonusVector[]
+  totalItems: number
+}
+
+export interface Snapshot {
+  candidatesBySlot: Record<StuffSlotId, CandidateItem[]>
+  setsById: Map<number, SetSnapshot>
+  params: OptimizeParams
+  /** Noms FR des caracs (db.characteristics) — pré-chargés ici pour que le
+   *  worker puisse produire des messages d'erreur lisibles ("PA insuffisant",
+   *  pas "Carac #1"). Dexie n'étant pas dispo dans le worker, on doit lui
+   *  fournir tout ce qu'il a besoin de lire côté snapshot. */
+  charNamesById: Record<number, string>
+  /** Noms FR des panoplies — utilisé pour les diagnostics. */
+  setNamesById: Record<number, string>
+}
+
+export async function buildSnapshot(params: OptimizeParams): Promise<Snapshot> {
+  const [allItems, effectsRows, allSets, allChars] = await Promise.all([
+    db.items.where('level').belowOrEqual(params.maxLevel).toArray(),
     db.effects.toArray(),
     db.itemSets.toArray(),
+    db.characteristics.toArray(),
   ])
   const effectsById = new Map(effectsRows.map((e) => [e.id, e]))
-
-  // Indexe items par superType.
-  const itemsBySuperType = new Map<number, typeof allItems>()
-  for (const it of allItems) {
-    if (it.superTypeId == null) continue
-    const list = itemsBySuperType.get(it.superTypeId)
-    if (list) list.push(it)
-    else itemsBySuperType.set(it.superTypeId, [it])
+  const charNamesById: Record<number, string> = {}
+  for (const c of allChars) {
+    if (c.name) charNamesById[c.id] = c.name
   }
 
-  // Pour chaque slot : construit les CandidateItems après filtrage éligibilité.
-  const candidatesBySlot: Record<string, CandidateItem[]> = {}
-  const setIdsInPool = new Map<number, number>() // setId → count items éligibles
+  // Index items par superType, en filtrant ce qui n'est pas équipable.
+  const itemsBySuperType = new Map<number, typeof allItems>()
+  for (const item of allItems) {
+    if (item.superTypeId == null) continue
+    if (isImpossibleItem(item)) continue
+    const list = itemsBySuperType.get(item.superTypeId)
+    if (list) list.push(item)
+    else itemsBySuperType.set(item.superTypeId, [item])
+  }
 
+  // Charac IDs "pertinents" pour ce run = ceux référencés dans byChar
+  // (poids ou min). Un item qui n'apporte rien sur ces caracs sera élagué
+  // *sauf* s'il appartient à une panoplie avec ≥ 2 items dans le pool global
+  // (potentiel d'activation de tier).
+  const relevantCharIds = new Set<number>()
+  for (const charIdStr in params.byChar) {
+    relevantCharIds.add(Number(charIdStr))
+  }
+
+  // Pour chaque slot, construit la liste de candidats avec leur bonus pré-calculé.
+  // On filtre par `isTypeAllowedAtSlot` pour respecter les overrides typeId
+  // (ex: une Prysmaradite typeId 217 a superTypeId 13 mais ne peut occuper
+  // QUE le slot dofus1 — cf. `TYPE_POSITION_OVERRIDE` côté slots.ts).
+  // Pré-passe : on garde tous les items, on note les sets ayant des items.
+  // On élaguera dans une 2e passe une fois qu'on connaît les sets "potentiels".
+  const candidatesBySlot: Record<StuffSlotId, CandidateItem[]> =
+    {} as Record<StuffSlotId, CandidateItem[]>
+  const itemCountBySet = new Map<number, number>()
   for (const slotDef of SLOTS) {
-    const rawItems = itemsBySuperType.get(slotDef.acceptedSuperTypeId) ?? []
-    const candidates: CandidateItem[] = []
-
-    for (const item of rawItems) {
-      const criterion = (item.raw as { criterions?: string } | undefined)?.criterions
-      // Filtrage simple : si l'item a une condition d'usage (`criterions`, au
-      // sens de l'ItemTooltip), on l'exclut du pool. C'est l'approche
-      // conservatrice — on perd des items équipables (class-locked dont le
-      // joueur a la classe, succès validés, etc.) mais on garantit qu'aucun
-      // item inéquipable ne sera proposé. Une évaluation fine viendra ensuite.
-      if (criterion && criterion.trim() != "") continue
-      // Exclut les prysmaradites (typeId 217). Elles partagent le superTypeId 13
-      // avec les Dofus/Trophées mais sont consommables (effet de combat unique),
-      // pas des bonus stat permanents → ne doivent jamais apparaître dans un stuff.
-      if (item.typeId === 217) continue
-      if (item.id == 6894) console.log("  Candidate item:", item.name, `(id: ${item.id}) criterion:`, criterion)
-
+    const raw = itemsBySuperType.get(slotDef.acceptedSuperTypeId) ?? []
+    const cands: CandidateItem[] = []
+    for (const item of raw) {
+      if (!isTypeAllowedAtSlot(item.typeId, slotDef.id)) continue
       const effects = (item.raw as { effects?: RawItemEffect[] } | undefined)?.effects
       const bonus: BonusVector = {}
       accumulateEffects(bonus, effects, effectsById)
-      // Score = Σ w × bonus_scored + pénalité de malus.
-      // La pénalité somme toutes les lignes négatives (-10 intel, -50 res feu,
-      // -30 puissance…), y compris sur des stats qu'on ne score pas. Permet
-      // qu'à stats "score" égales, un item sans malus soit préféré.
-      let malusPenalty = 0
-      for (const k in bonus) {
-        const v = bonus[k]
-        if (v < 0) malusPenalty += v
-      }
-      const isolatedScore = scoreOfVector(bonus, score.weights) + malusPenalty
-
-
-      candidates.push({
+      const criterion = (item.raw as { criterions?: string } | undefined)?.criterions
+      cands.push({
         id: item.id,
-        name: item.name ?? `Item #${item.id}`,
+        name: item.name ?? `#${item.id}`,
         level: item.level ?? 0,
         superTypeId: item.superTypeId!,
+        typeId: item.typeId,
         itemSetId: item.itemSetId,
         bonus,
-        isolatedScore: isolatedScore,
         criterion: criterion?.trim() || undefined,
       })
-      // if (isolatedScore > 0) {
-        // console.log("    Bonus vector:", bonus, "Isolated score:", isolatedScore, "Criterion:", criterion)
-      if (item.itemSetId != null) {
-        setIdsInPool.set(item.itemSetId, (setIdsInPool.get(item.itemSetId) ?? 0) + 1)
+      if (item.itemSetId != null && item.itemSetId > 0) {
+        itemCountBySet.set(item.itemSetId, (itemCountBySet.get(item.itemSetId) ?? 0) + 1)
       }
     }
-
-    candidatesBySlot[slotDef.id] = candidates
-    console.log(`  Total candidates for slot ${slotDef.id}: ${candidates.length}`)
+    candidatesBySlot[slotDef.id] = cands
   }
 
-  // Calcule les snapshots de sets (tiers pré-scorés).
+  // Sets "potentiels" = ≥ 2 items accessibles dans le pool global. En-dessous,
+  // aucune chance d'activer un tier (tier 2 = bonus à 2 items minimum).
+  const setsWithPotential = new Set<number>()
+  for (const [setId, count] of itemCountBySet) {
+    if (count >= 2) setsWithPotential.add(setId)
+  }
+
+  // Élagage : on retire les items qui n'apportent RIEN — ni bonus sur une
+  // carac demandée (poids/cible), ni appartenance à une panoplie potentielle.
+  // Si l'utilisateur n'a aucune carac demandée (cas dégénéré), on saute le filtre.
+  if (relevantCharIds.size > 0) {
+    for (const slotDef of SLOTS) {
+      const cands = candidatesBySlot[slotDef.id]
+      const kept: CandidateItem[] = []
+      for (const c of cands) {
+        // 1. Bonus sur au moins une carac demandée ?
+        let hasRelevantBonus = false
+        for (const k in c.bonus) {
+          if (relevantCharIds.has(Number(k))) {
+            hasRelevantBonus = true
+            break
+          }
+        }
+        if (hasRelevantBonus) {
+          kept.push(c)
+          continue
+        }
+        // 2. Appartient à une panoplie potentielle ?
+        if (c.itemSetId != null && setsWithPotential.has(c.itemSetId)) {
+          kept.push(c)
+          continue
+        }
+        // 3. Sinon : drop. L'item ne pourra apporter aucune valeur au build.
+      }
+      candidatesBySlot[slotDef.id] = kept
+    }
+  }
+
+  // Snapshots de sets (tiers pré-calculés).
   const setsById = new Map<number, SetSnapshot>()
+  const setNamesById: Record<number, string> = {}
   for (const set of allSets) {
     const tiersRaw = (set.raw as { effects?: RawItemEffect[][] } | undefined)?.effects ?? []
-    // Un itemSet DofusDB a effects[0] = bonus à 2 items, effects[1] à 3, etc.
-    // Certains sets démarrent à effects[1] (pas de bonus 2 items). On tronque à partir du 2e item.
     const tiers: BonusVector[] = []
-    const tierScores: number[] = []
+    // DofusDB : effects[k] correspond à count = k+1 items historiquement, mais
+    // aggregate.ts utilise tier = effects[count - 1], donc effects[0] = tier
+    // à 1 item (jamais actif). On démarre à effects[1] (bonus à 2 items),
+    // indexé tiers[0].
     for (let k = 0; k < tiersRaw.length; k++) {
-      // raw.effects[k] correspond à count = k+1 items dans DofusDB historiquement,
-      // mais ici on s'aligne sur la convention de aggregate.ts :
-      //   tier = raw.effects[count - 1]
-      // donc effects[0] = tier à 1 item (jamais actif), effects[1] = tier à 2, etc.
-      // Pour l'optimiseur on indexe tiers[0] = bonus à 2 items (count - 2 = 0).
       if (k < 1) continue
       const v: BonusVector = {}
       accumulateEffects(v, tiersRaw[k], effectsById)
       tiers.push(v)
-      tierScores.push(scoreOfVector(v, score.weights))
     }
-    const maxTierScore = tierScores.length > 0 ? Math.max(0, ...tierScores) : 0
     setsById.set(set.id, {
       setId: set.id,
       tiers,
-      tierScores,
       totalItems: set.itemIds?.length ?? 0,
-      maxTierScore,
     })
+    if (set.name) setNamesById[set.id] = set.name
   }
 
-  // Pareto-pruning par slot.
-  const beamK = Math.max(5, constraints.beamPerSlot ?? 30)
-  // Ordre d'exploration : score de dommages + boost "satisfaction de contrainte".
-  // Quand PA/PM/PO min est demandé, les items qui fournissent ces stats sont
-  // explorés en priorité par le B&B (sans modifier leur score réel) — sinon le
-  // solveur épuise le budget temps sur des combos "max damage, 0 PA" avant de
-  // seulement atteindre un +PA. Le boost est très large (1e6) pour qu'il
-  // domine les différences de damage score entre items.
-  const BOOST = 1_000_000
-  const orderScore = (c: CandidateItem): number => {
-    let s = c.isolatedScore
-    if (constraints.minPa && (c.bonus[1] ?? 0) > 0) s += (c.bonus[1] ?? 0) * BOOST
-    if (constraints.minPm && (c.bonus[23] ?? 0) > 0) s += (c.bonus[23] ?? 0) * BOOST
-    if (constraints.minPo && (c.bonus[19] ?? 0) > 0) s += (c.bonus[19] ?? 0) * BOOST
-    return s
-  }
-  const prunedBySlot: Record<StuffSlotId, CandidateItem[]> = {} as Record<StuffSlotId, CandidateItem[]>
-  for (const slotDef of SLOTS) {
-    const cands = candidatesBySlot[slotDef.id] ?? []
-    cands.sort((a, b) => orderScore(b) - orderScore(a))
-    // Règles de préservation hors top-K :
-    //   1. Items d'une panoplie ayant ≥ 2 items éligibles dans le pool global
-    //      (débloquent potentiellement un bonus de panoplie significatif).
-    //   2. Items fournissant une stat "contrainte dure" (PA=1, PM=23, PO=19).
-    //      Rares et quasi absents du top-K par score de dommages — sans eux,
-    //      l'optimiseur échoue dès qu'on demande PA=12 ou PM=6.
-    const topK = cands.slice(0, beamK)
-    const topKIds = new Set(topK.map((c) => c.id))
-    const extra: CandidateItem[] = []
-    for (const c of cands) {
-      if (topKIds.has(c.id)) continue
-      const hasSetPotential =
-        c.itemSetId != null && (setIdsInPool.get(c.itemSetId) ?? 0) >= 2
-      const providesHardStat =
-        (c.bonus[1] ?? 0) > 0 || (c.bonus[23] ?? 0) > 0 || (c.bonus[19] ?? 0) > 0
-      if (hasSetPotential || providesHardStat) extra.push(c)
-    }
-    prunedBySlot[slotDef.id] = [...topK, ...extra]
-  }
-
-  return {
-    candidatesBySlot: prunedBySlot,
-    setsById,
-    score,
-  }
+  return { candidatesBySlot, setsById, params, charNamesById, setNamesById }
 }

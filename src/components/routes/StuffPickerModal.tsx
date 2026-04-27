@@ -7,6 +7,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { Link } from 'react-router-dom'
 import { db } from '@/db/schema'
 import { StuffCard } from '@/components/stuffs/StuffCard'
+import { effectiveStuffLevel } from '@/features/stuffs/level'
 
 interface Props {
   /** Niveau de référence pour le filtre "ajuster au niveau". */
@@ -38,21 +39,41 @@ export function StuffPickerModal({ contextLevel, initial, onCancel, onConfirm }:
     [],
   )
 
+  // Pré-charge tous les items équipés de tous les stuffs en UNE requête,
+  // pour pouvoir calculer le niveau effectif (= max item.level) en sync.
+  const allEquippedItemIds = useMemo(() => {
+    const set = new Set<number>()
+    for (const s of stuffs ?? []) {
+      for (const v of Object.values(s.slots)) {
+        if (typeof v === 'number') set.add(v)
+      }
+    }
+    return [...set]
+  }, [stuffs])
+  const items = useLiveQuery(
+    () => (allEquippedItemIds.length > 0 ? db.items.where('id').anyOf(allEquippedItemIds).toArray() : []),
+    [allEquippedItemIds.join(',')],
+    [],
+  )
+  const itemsById = useMemo(() => new Map((items ?? []).map((it) => [it.id, it])), [items])
+
   const filtered = useMemo(() => {
     let arr = [...(stuffs ?? [])]
     const q = query.trim().toLowerCase()
     if (q) arr = arr.filter((s) => s.name.toLowerCase().includes(q))
     if (adjustToLevel && contextLevel != null) {
       arr = arr.filter((s) => {
-        const l = s.targetLevel ?? 0
+        const l = effectiveStuffLevel(s, itemsById)
         return l >= contextLevel - LEVEL_WINDOW_DOWN && l <= contextLevel + LEVEL_WINDOW_UP
       })
     }
     arr.sort(
-      (a, b) => (a.targetLevel ?? 0) - (b.targetLevel ?? 0) || a.name.localeCompare(b.name),
+      (a, b) =>
+        effectiveStuffLevel(a, itemsById) - effectiveStuffLevel(b, itemsById) ||
+        a.name.localeCompare(b.name),
     )
     return arr
-  }, [stuffs, query, adjustToLevel, contextLevel])
+  }, [stuffs, query, adjustToLevel, contextLevel, itemsById])
 
   return (
     <div
@@ -65,11 +86,21 @@ export function StuffPickerModal({ contextLevel, initial, onCancel, onConfirm }:
       >
         {/* Header */}
         <header className="flex items-start justify-between gap-4 px-6 pt-5 pb-4 border-b border-arcane-500/30">
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="text-[10px] font-mono uppercase tracking-[0.25em] text-gold-400/90">
               {initial ? 'Changer le stuff' : 'Équiper un stuff'}
             </div>
-            <h2 className="heading-dofus text-xl mt-1">Mes stuffs</h2>
+            <div className="flex items-center gap-3 mt-1 min-w-0">
+              <h2 className="heading-dofus text-xl">Mes stuffs</h2>
+              {contextLevel != null && (
+                <span
+                  className="chip border-gold-500/60 text-gold-300 shrink-0"
+                  title="Niveau du perso à cet instant de la route"
+                >
+                  Lv {contextLevel}
+                </span>
+              )}
+            </div>
           </div>
           <button onClick={onCancel} className="btn-ghost text-xs shrink-0">
             Annuler

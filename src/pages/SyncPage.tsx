@@ -9,6 +9,7 @@ import {
   syncResource,
   type SyncProgress,
 } from '@/features/sync/syncEngine'
+import { dumpMonsterImagesToDisk, syncMonsterImages } from '@/features/sync/monsterImages'
 import {
   getPersistStatus,
   type PersistStatus,
@@ -44,6 +45,8 @@ export function SyncPage() {
     [],
     {} as Record<string, number>,
   )
+
+  const monsterImagesCount = useLiveQuery(() => db.monsterImages.count(), [], 0)
 
   const refreshStatus = async () => {
     const s = await getPersistStatus(true)
@@ -125,6 +128,24 @@ export function SyncPage() {
       morphAll((p) => setProgress((prev) => ({ ...prev, [p.resource]: p })), signal),
     )
 
+  const handleSyncMonsterImages = () =>
+    withRunner('__sync_monster_images__', (signal) =>
+      syncMonsterImages((p) => setProgress((prev) => ({ ...prev, [p.resource]: p })), signal),
+    )
+
+  const handleDumpMonsterImages = () =>
+    withRunner('__dump_monster_images__', async (signal) => {
+      const r = await dumpMonsterImagesToDisk(
+        (p) => setProgress((prev) => ({ ...prev, [p.resource]: p })),
+        signal,
+      )
+      alert(
+        `Dump IndexedDB → disque :\n` +
+          `${r.written} écrit(s), ${r.skipped} déjà sur disque` +
+          (r.errors > 0 ? `, ${r.errors} échec(s).` : '.'),
+      )
+    })
+
   const handleSyncOne = (key: string) => {
     const spec = RESOURCES.find((r) => r.key === key)
     if (!spec) return
@@ -183,6 +204,13 @@ export function SyncPage() {
             <>
               <button className="btn-gold" onClick={handleSyncAll}>🔄 Sync tout</button>
               <button className="btn-ghost" onClick={handleMorphAll}>🔧 Re-transformer</button>
+              <button
+                className="btn-ghost"
+                onClick={handleSyncMonsterImages}
+                title="Fetch et stocke en local les rendus HD (Blob PNG) de tous les monstres"
+              >
+                🖼 Images monstres
+              </button>
             </>
           )}
         </div>
@@ -259,6 +287,63 @@ export function SyncPage() {
           </button>
         </div>
       </div>
+
+      {/* Images de monstres (ressource dérivée, pas dans RESOURCES car ce
+          n'est pas un simple endpoint paginé — c'est un fetch par monstre vers
+          le renderer DofusDB). */}
+      {(() => {
+        const key = 'monster-images'
+        const p = progress[key]
+        const pct = p && p.total > 0 ? Math.min(100, Math.round((p.fetched / p.total) * 100)) : 0
+        return (
+          <div className="panel-parchment p-4">
+            <div className="flex items-center gap-4 flex-wrap">
+              <div className="text-2xl">🖼</div>
+              <div className="flex-1 min-w-[200px]">
+                <div className="flex items-center gap-3 flex-wrap">
+                  <div className="font-display uppercase tracking-wider text-white">
+                    monster-images
+                  </div>
+                  <span className="chip">{monsterImagesCount.toLocaleString('fr-FR')} Blob(s) cachés</span>
+                  {p?.error && (
+                    <span className="chip border-blood-500/60 text-blood-400">{p.error}</span>
+                  )}
+                </div>
+                <div className="mt-2 h-2 rounded bg-ink-800 overflow-hidden border border-arcane-500/20">
+                  <div
+                    className="h-full transition-[width] duration-200 bg-gradient-to-r from-gold-400 to-gold-600"
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+                {p && (
+                  <div className="mt-1 font-mono text-[11px] text-white/60">
+                    {p.fetched.toLocaleString('fr-FR')} / {p.total.toLocaleString('fr-FR')}
+                    {p.done ? ' · OK' : ' · en cours'}
+                  </div>
+                )}
+              </div>
+              <div className="flex gap-2 flex-wrap">
+                <button
+                  className="btn-ghost text-xs"
+                  disabled={isBusy}
+                  onClick={handleSyncMonsterImages}
+                  title="Fetch renderer.dofusdb.fr pour chaque monstre avec un `look`, stocke le PNG en Blob. Re-run = idempotent (skip ceux déjà cachés)."
+                >
+                  🔄 Sync images
+                </button>
+                <button
+                  className="btn-ghost text-xs"
+                  disabled={isBusy || !persistStatus.enabled}
+                  onClick={handleDumpMonsterImages}
+                  title="Copie tous les Blobs IndexedDB vers ./data/monster-images/ sans refetch. Utile pour rattraper les images déjà cachées en IDB avant l'ajout du dump disque."
+                >
+                  💾 Dump → disque
+                </button>
+              </div>
+            </div>
+          </div>
+        )
+      })()}
 
       <div className="grid gap-3">
         {RESOURCES.map((spec) => {

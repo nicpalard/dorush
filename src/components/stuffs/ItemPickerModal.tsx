@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '@/db/schema'
 import { isTypeAllowedAtSlot, type StuffSlotDef } from '@/features/stuffs/slots'
+import { useSlotLabels } from '@/features/stuffs/slotLabels'
 import { ItemHoverCard } from '@/components/items/ItemTooltip'
 import { useItemsFilter } from '@/features/items/useItemsFilter'
 import type {
@@ -10,6 +11,7 @@ import type {
   SortSpec,
 } from '@/features/items/filterSpec'
 import { getCharacteristicIcon } from '@/assets/icons/characteristics'
+import { useCharacteristicLabels } from '@/features/characteristics/labels'
 import { evaluateCriterion } from '@/features/criterions/evaluate'
 
 /** Contexte criterion pour l'évaluation "équipable" — miroir du type du filterSpec. */
@@ -32,6 +34,14 @@ interface Props {
   currentItemId?: number
   targetLevel?: number
   criterionContext?: PickerCriterionContext
+  /**
+   * IDs d'items à masquer de la liste, indépendamment des autres filtres.
+   * Cas d'usage : on ne peut pas équiper deux fois le même Dofus/Trophée
+   * dans les 6 slots Dofus — le caller passe ici les items déjà équipés
+   * dans les AUTRES slots Dofus. L'item actuellement équipé dans le slot
+   * courant n'est PAS à exclure (il doit rester affiché comme tel).
+   */
+  excludedItemIds?: ReadonlySet<number>
   onSelect: (itemId: number | null) => void
   onClose: () => void
 }
@@ -40,69 +50,36 @@ interface Props {
 const MAX_RESULTS = 400
 
 /**
- * Stats proposées dans le picker de tri et de contrainte. On en expose un
- * sous-ensemble utile (les rares et décisives au combat), on n'affiche pas les
- * ~150 caracs DofusDB exhaustives.
+ * Stats proposées dans le picker de tri et de contrainte — sous-ensemble
+ * utile (rares et décisives). Les libellés viennent de `characteristics.name`
+ * (DofusDB) via `useCharacteristicLabels()`, on stocke juste les charIds.
  */
-const SORTABLE_STATS: Array<{ charId: number; label: string }> = [
-  { charId: 1,  label: 'PA' },
-  { charId: 23, label: 'PM' },
-  { charId: 19, label: 'Portée' },
-  { charId: 26, label: 'Invocations' },
-  { charId: 11, label: 'Vita' },
-  { charId: 10, label: 'Force' },
-  { charId: 13, label: 'Chance' },
-  { charId: 14, label: 'Agilité' },
-  { charId: 15, label: 'Intel.' },
-  { charId: 12, label: 'Sagesse' },
-  { charId: 18, label: 'Crit %' },
-  { charId: 86, label: 'Do. Crit' },
-  { charId: 44, label: 'Initiative' },
-  { charId: 48, label: 'Prospection' },
-  { charId: 16, label: 'Dommages' },
-  { charId: 25, label: 'Puissance' },
+const SORTABLE_CHAR_IDS: readonly number[] = [
+  1, 23, 19, 26, 11, 10, 13, 14, 15, 12, 18, 86, 44, 48, 16, 25,
 ]
 
 /**
- * Presets cliquables pour les filtres fréquents, organisés en 3 rangées :
+ * Presets cliquables organisés en 3 rangées :
  *   1. stats rares (PA / PM / PO / Invo)
  *   2. caracs élémentaires + vita + sagesse
  *   3. extras (crit et variantes)
- * 1 clic = ajoute la contrainte `requires ≥ 1` + trie par cette stat desc.
+ * 1 clic = ajoute `requires ≥ 1` + trie par cette stat desc.
  * Re-clic = retire la contrainte et réinitialise le tri.
  */
-const PRESET_ROWS: Array<Array<{ charId: number; label: string }>> = [
-  [
-    { charId: 1,  label: 'PA' },
-    { charId: 23, label: 'PM' },
-    { charId: 19, label: 'PO' },
-    { charId: 26, label: 'Invo' },
-  ],
-  [
-    { charId: 11, label: 'Vita' },
-    { charId: 10, label: 'Force' },
-    { charId: 13, label: 'Chance' },
-    { charId: 14, label: 'Agi' },
-    { charId: 15, label: 'Intel' },
-    { charId: 12, label: 'Sagesse' },
-  ],
-  [
-    { charId: 18, label: 'Crit %' },
-    { charId: 86, label: 'Do. Crit' },
-    { charId: 44, label: 'Initiative' },
-    { charId: 48, label: 'Prospec' },
-    { charId: 16, label: 'Dommages' },
-    { charId: 25, label: 'Puissance' },
-  ],
+const PRESET_ROWS: readonly (readonly number[])[] = [
+  [1, 23, 19, 26],
+  [11, 10, 13, 14, 15, 12],
+  [18, 86, 44, 48, 16, 25],
 ]
 
-type SortOption = 'level-desc' | 'level-asc' | 'name' | `stat-${number}`
+type SortOption = 'level-desc' | 'level-asc' | 'name' | 'requires-sum' | `stat-${number}`
 
 export function ItemPickerModal({
   slot,
   currentItemId,
   targetLevel,
   criterionContext,
+  excludedItemIds,
   onSelect,
   onClose,
 }: Props) {
@@ -134,18 +111,23 @@ export function ItemPickerModal({
     setSortOption('level-desc')
   }, [slot?.id, targetLevel])
 
-  // Preset toggle : 1 clic ajoute la contrainte ≥1 + tri par cette stat desc,
-  // re-clic retire et revient au tri par niveau.
+  // Preset toggle : 1 clic ajoute la contrainte ≥1 + ajuste le tri,
+  // re-clic retire et recule sur le tri précédent.
+  //
+  // Règle de tri après toggle :
+  //   - 0 require    → 'level-desc' (baseline)
+  //   - 1 require    → `stat-<charId>` (trie sur l'unique stat filtrée)
+  //   - 2+ requires  → 'requires-sum' (somme des stats filtrées, chacune
+  //                    pondérée à 1 — plus pertinent que "dernière cliquée")
   const togglePreset = (charId: number) => {
     const isActive = requires.some((r) => r.characteristicId === charId)
-    if (isActive) {
-      setRequires((rs) => rs.filter((r) => r.characteristicId !== charId))
-      // Reset du tri seulement si on triait sur CE preset
-      if (sortOption === `stat-${charId}`) setSortOption('level-desc')
-    } else {
-      setRequires((rs) => [...rs, { characteristicId: charId, minValue: 1 }])
-      setSortOption(`stat-${charId}`)
-    }
+    const nextRequires = isActive
+      ? requires.filter((r) => r.characteristicId !== charId)
+      : [...requires, { characteristicId: charId, minValue: 1 }]
+    setRequires(nextRequires)
+    if (nextRequires.length === 0) setSortOption('level-desc')
+    else if (nextRequires.length === 1) setSortOption(`stat-${nextRequires[0].characteristicId}`)
+    else setSortOption('requires-sum')
   }
 
   // ---- Construction du spec JSON-sérialisable ----
@@ -160,7 +142,7 @@ export function ItemPickerModal({
     if (Number.isFinite(minN) && minLevel !== '') s.minLevel = minN
     if (Number.isFinite(maxN) && maxLevel !== '') s.maxLevel = maxN
     if (requires.length > 0) s.requires = requires
-    s.sort = buildSort(sortOption)
+    s.sort = buildSort(sortOption, requires)
     s.limit = MAX_RESULTS
     return s
   }, [slot, query, minLevel, maxLevel, requires, sortOption])
@@ -168,21 +150,30 @@ export function ItemPickerModal({
   const result = useItemsFilter(spec)
 
   // Post-filtrage des items dont le `typeId` est restreint à d'autres slots
-  // (ex: Prysmaradite → slot Dofus 1 uniquement, cf. TYPE_POSITION_OVERRIDE).
-  // `filterSpec` raisonne en `superTypeId` uniquement — cette contrainte plus
-  // fine se joue ici pour ne pas polluer la couche filtre pure.
+  // (ex: Prysmaradite → slot Dofus 1 uniquement, cf. TYPE_POSITION_OVERRIDE),
+  // ainsi que des items explicitement exclus par le caller (unicité des
+  // Dofus/Trophée à travers les 6 slots Dofus). Cette logique vit ici
+  // pour ne pas polluer la couche filtre pure.
   const visibleItems = useMemo(() => {
     if (!slot) return result.items
-    return result.items.filter((it) => isTypeAllowedAtSlot(it.typeId, slot.id))
-  }, [result.items, slot])
+    return result.items.filter((it) => {
+      if (!isTypeAllowedAtSlot(it.typeId, slot.id)) return false
+      if (excludedItemIds?.has(it.id)) return false
+      return true
+    })
+  }, [result.items, slot, excludedItemIds])
 
+  const slotLabels = useSlotLabels()
+  const charLabels = useCharacteristicLabels()
   if (!slot) return null
 
+  const slotLabel = slotLabels[slot.id] ?? slot.id
+  const charLabel = (charId: number) => charLabels.get(charId) ?? `#${charId}`
   const truncated = result.total > MAX_RESULTS
-  const showingObjectiveScore = sortOption.startsWith('stat-')
-  const sortStatCharId = showingObjectiveScore
+  const sortStatCharId = sortOption.startsWith('stat-')
     ? Number(sortOption.replace('stat-', ''))
     : undefined
+  const isSortBySum = sortOption === 'requires-sum'
 
   return (
     <div
@@ -199,7 +190,7 @@ export function ItemPickerModal({
             <div className="text-[10px] font-mono uppercase tracking-[0.25em] text-gold-400/90">
               Équiper un item
             </div>
-            <h2 className="heading-dofus text-xl mt-1 truncate">{slot.label}</h2>
+            <h2 className="heading-dofus text-xl mt-1 truncate">{slotLabel}</h2>
           </div>
           <div className="flex gap-2 shrink-0">
             {currentItemId != null && (
@@ -247,22 +238,23 @@ export function ItemPickerModal({
           <div className="space-y-1.5">
             {PRESET_ROWS.map((row, rowIdx) => (
               <div key={rowIdx} className="flex items-center gap-1.5 flex-wrap">
-                {row.map((p) => {
-                  const active = requires.some((r) => r.characteristicId === p.charId)
+                {row.map((charId) => {
+                  const active = requires.some((r) => r.characteristicId === charId)
+                  const label = charLabel(charId)
                   return (
                     <button
-                      key={p.charId}
+                      key={charId}
                       type="button"
-                      onClick={() => togglePreset(p.charId)}
+                      onClick={() => togglePreset(charId)}
                       className={`flex items-center gap-1.5 px-2 py-1 rounded-sm border text-[11px] font-mono transition-colors ${
                         active
                           ? 'border-gold-500 bg-gold-500/20 text-gold-100 shadow-[0_0_6px_rgba(245,197,66,0.3)]'
                           : 'border-arcane-500/40 bg-ink-900/50 text-white/70 hover:border-gold-500/50 hover:text-white'
                       }`}
-                      title={active ? 'Retirer le filtre' : `Filtrer ≥ 1 ${p.label} + tri desc`}
+                      title={active ? 'Retirer le filtre' : `Filtrer ≥ 1 ${label} + tri desc`}
                     >
-                      <PresetIcon charId={p.charId} />
-                      <span>{p.label}</span>
+                      <PresetIcon charId={charId} />
+                      <span>{label}</span>
                     </button>
                   )
                 })}
@@ -282,10 +274,13 @@ export function ItemPickerModal({
                 <option value="level-desc">Niveau ↓</option>
                 <option value="level-asc">Niveau ↑</option>
                 <option value="name">Nom A→Z</option>
+                {requires.length >= 2 && (
+                  <option value="requires-sum">Somme des stats filtrées</option>
+                )}
                 <optgroup label="Par stat (desc)">
-                  {SORTABLE_STATS.map((s) => (
-                    <option key={s.charId} value={`stat-${s.charId}`}>
-                      {s.label}
+                  {SORTABLE_CHAR_IDS.map((charId) => (
+                    <option key={charId} value={`stat-${charId}`}>
+                      {charLabel(charId)}
                     </option>
                   ))}
                 </optgroup>
@@ -295,6 +290,7 @@ export function ItemPickerModal({
             <AddRequireButton
               onAdd={(req) => setRequires((rs) => [...rs, req])}
               existingCharIds={new Set(requires.map((r) => r.characteristicId))}
+              charLabel={charLabel}
             />
 
             <div className="flex-1" />
@@ -312,6 +308,7 @@ export function ItemPickerModal({
                 <RequireChip
                   key={`${r.characteristicId}-${i}`}
                   req={r}
+                  label={charLabel(r.characteristicId)}
                   onRemove={() => setRequires((rs) => rs.filter((_, idx) => idx !== i))}
                   onChange={(next) =>
                     setRequires((rs) => rs.map((x, idx) => (idx === i ? next : x)))
@@ -342,6 +339,8 @@ export function ItemPickerModal({
                   item={item}
                   isCurrent={item.id === currentItemId}
                   sortStatCharId={sortStatCharId}
+                  isSortBySum={isSortBySum}
+                  requireCharIds={requires.map((r) => r.characteristicId)}
                   criterionContext={criterionContext}
                   onPick={() => {
                     onSelect(item.id)
@@ -370,11 +369,27 @@ function PresetIcon({ charId }: { charId: number }) {
   return <img src={src} alt="" className="h-3.5 w-3.5 object-contain shrink-0" />
 }
 
-function buildSort(option: SortOption): SortSpec {
+function buildSort(
+  option: SortOption,
+  requires: Array<{ characteristicId: number; minValue: number }>,
+): SortSpec {
   switch (option) {
     case 'level-desc': return { by: 'level', dir: 'desc' }
     case 'level-asc':  return { by: 'level', dir: 'asc' }
     case 'name':       return { by: 'name', dir: 'asc' }
+    case 'requires-sum': {
+      // Fallback si la liste est vide ou ne contient qu'un élément — on retombe
+      // sur un tri cohérent plutôt que renvoyer un objective sans poids.
+      if (requires.length === 0) return { by: 'level', dir: 'desc' }
+      if (requires.length === 1) {
+        return { by: 'stat', characteristicId: requires[0].characteristicId, dir: 'desc' }
+      }
+      return {
+        by: 'objective',
+        weights: requires.map((r) => ({ characteristicId: r.characteristicId, weight: 1 })),
+        dir: 'desc',
+      }
+    }
     default: {
       const charId = Number(option.replace('stat-', ''))
       return { by: 'stat', characteristicId: charId, dir: 'desc' }
@@ -409,12 +424,14 @@ function LevelInput({
 function AddRequireButton({
   onAdd,
   existingCharIds,
+  charLabel,
 }: {
   onAdd: (req: { characteristicId: number; minValue: number }) => void
   existingCharIds: Set<number>
+  charLabel: (charId: number) => string
 }) {
   const [open, setOpen] = useState(false)
-  const available = SORTABLE_STATS.filter((s) => !existingCharIds.has(s.charId))
+  const available = SORTABLE_CHAR_IDS.filter((charId) => !existingCharIds.has(charId))
 
   if (!open) {
     return (
@@ -443,9 +460,9 @@ function AddRequireButton({
         <option value="" disabled>
           choisir…
         </option>
-        {available.map((s) => (
-          <option key={s.charId} value={s.charId} className="bg-ink-900">
-            {s.label}
+        {available.map((charId) => (
+          <option key={charId} value={charId} className="bg-ink-900">
+            {charLabel(charId)}
           </option>
         ))}
       </select>
@@ -461,14 +478,15 @@ function AddRequireButton({
 
 function RequireChip({
   req,
+  label,
   onChange,
   onRemove,
 }: {
   req: { characteristicId: number; minValue: number }
+  label: string
   onChange: (next: { characteristicId: number; minValue: number }) => void
   onRemove: () => void
 }) {
-  const label = SORTABLE_STATS.find((s) => s.charId === req.characteristicId)?.label ?? `#${req.characteristicId}`
   const icon = getCharacteristicIcon(req.characteristicId)
   return (
     <span className="inline-flex items-center gap-1.5 rounded-sm border border-arcane-500/50 bg-arcane-900/30 px-2 py-0.5">
@@ -499,19 +517,32 @@ function ItemRow({
   item,
   isCurrent,
   sortStatCharId,
+  isSortBySum,
+  requireCharIds,
   criterionContext,
   onPick,
 }: {
   item: FilteredItem
   isCurrent: boolean
   sortStatCharId: number | undefined
+  /** Tri par somme des requires : toutes les stats filtrées contribuent. */
+  isSortBySum: boolean
+  /** Ids des stats filtrées (panneau "Exiger") à afficher en chips. */
+  requireCharIds: number[]
   criterionContext?: PickerCriterionContext
   onPick: () => void
 }) {
-  // Si on trie par stat, on affiche la valeur pertinente sur la ligne.
-  const statValue =
-    sortStatCharId != null ? item.statsByCharId[sortStatCharId] ?? 0 : undefined
-  const icon = sortStatCharId != null ? getCharacteristicIcon(sortStatCharId) : undefined
+  // Liste des stats à afficher : on fusionne la stat de tri + toutes les stats
+  // exigées, en dédupliquant et en gardant la stat de tri en premier pour que
+  // l'utilisateur retrouve facilement celle sur laquelle la liste est ordonnée.
+  const displayedCharIds = (() => {
+    const ids: number[] = []
+    if (sortStatCharId != null) ids.push(sortStatCharId)
+    for (const id of requireCharIds) {
+      if (!ids.includes(id)) ids.push(id)
+    }
+    return ids
+  })()
 
   // Résolution live de l'image — le FilteredItem n'en porte pas, on le garde léger.
   const dexieItem = useLiveQuery(() => db.items.get(item.id), [item.id])
@@ -561,12 +592,36 @@ function ItemRow({
               {isCurrent && <span className="ml-2 text-gold-300">· équipé</span>}
             </div>
           </div>
-          {statValue != null && statValue !== 0 && (
-            <div className="flex items-center gap-1.5 shrink-0 text-sm font-mono font-semibold text-gold-200">
-              {icon && <img src={icon} alt="" className="h-4 w-4 object-contain" />}
-              <span className="tabular-nums">
-                {statValue > 0 ? `+${statValue}` : statValue}
-              </span>
+          {displayedCharIds.length > 0 && (
+            <div className="flex items-center gap-2 shrink-0 text-sm font-mono">
+              {displayedCharIds.map((charId) => {
+                const value = item.statsByCharId[charId] ?? 0
+                const statIcon = getCharacteristicIcon(charId)
+                const isRequire = requireCharIds.includes(charId)
+                const contributesToSort =
+                  charId === sortStatCharId || (isSortBySum && isRequire)
+                return (
+                  <div
+                    key={charId}
+                    className={`flex items-center gap-1 tabular-nums ${
+                      contributesToSort
+                        ? 'font-semibold text-gold-200'
+                        : value > 0
+                          ? 'text-white/70'
+                          : 'text-white/30'
+                    }`}
+                  >
+                    {statIcon && <img src={statIcon} alt="" className="h-4 w-4 object-contain" />}
+                    <span>{value > 0 ? `+${value}` : value || '—'}</span>
+                  </div>
+                )
+              })}
+              {isSortBySum && item.score != null && (
+                <div className="flex items-center gap-1 pl-2 border-l border-arcane-500/30 font-bold text-gold-100 tabular-nums">
+                  <span className="text-[10px] uppercase tracking-wider text-white/40">Σ</span>
+                  <span>{item.score > 0 ? `+${item.score}` : item.score}</span>
+                </div>
+              )}
             </div>
           )}
         </button>

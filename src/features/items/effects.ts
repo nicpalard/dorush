@@ -58,6 +58,13 @@ export interface StatEffect extends BaseItemEffect {
   characteristicName: string
   /** Texte final rendu ("+400 Vitalité", "1 à 5 PA", "-3 Dommages Critiques"). */
   rendered: string
+  /**
+   * Variante "max only" — ne rend que la borne haute du range, sans template.
+   * Utile pour les contextes où l'item est déjà équipé : on affiche le bonus
+   * effectivement appliqué dans les caracs (toujours le max, cf. accumulateEffects).
+   * Pour un effet à valeur fixe, identique à `rendered`.
+   */
+  renderedMax: string
   /** Valeur compacte signée (pour tri / debug). */
   valueText: string
   numericValue: number
@@ -90,33 +97,30 @@ export interface MetaTextEffect extends BaseItemEffect {
   refValue: number
 }
 
-/** Label FR des éléments dofusesques. Sert au rendu des lignes d'attaque. */
-export const ELEMENT_ID_TO_LABEL: Record<number, string> = {
-  0: 'Neutre',
-  1: 'Terre',
-  2: 'Feu',
-  3: 'Eau',
-  4: 'Air',
-}
-
-/** Mapping elementId → clé de `ELEMENT_ICONS` pour l'affichage iconique. */
-export const ELEMENT_ID_TO_KEY: Record<number, 'neutre' | 'terre' | 'feu' | 'eau' | 'air'> = {
-  0: 'neutre',
-  1: 'terre',
-  2: 'feu',
-  3: 'eau',
-  4: 'air',
-}
+// Re-export pour compat — le mapping + resolver vivent dans
+// `features/elements/labels.ts` (label depuis `characteristics.name`,
+// règle "zéro hardcoding" cf. memory `feedback_data_driven_everything.md`).
+export { ELEMENT_ID_TO_KEY } from '@/features/elements/labels'
+import { getElementLabelById } from '@/features/elements/labels'
 
 /**
  * Ligne de dégâts d'une arme (e.g. "14 à 18 dommages Neutre"). Distincte des
  * stats bonus : c'est l'attaque de base du coup d'arme, pas un boost passif.
  * Identifiée par `effect.category === 2` + `effect.characteristic === 0`.
+ *
+ * Trois sous-natures, séparées par `damageNature` pour que les consommateurs
+ * puissent piquer la bonne icône sans dupliquer la logique :
+ *   - `elemental`     : dégâts élémentaires classiques (Neutre/Terre/Feu/Eau/Air)
+ *   - `multi-element` : "dommages du meilleur élément" (effect.useDice=true,
+ *                       elementId=-1). Icône = multiElement.
+ *   - `utility`       : Attire / Repousse (effect.useDice=false,
+ *                       elementId=-1). Icône = dmgPoussee (poussée).
  */
 export interface WeaponDamageEffect extends BaseItemEffect {
   kind: 'weapon-damage'
   elementId: number
   elementLabel: string
+  damageNature: 'elemental' | 'multi-element' | 'utility'
   minDamage: number
   maxDamage: number
   rendered: string
@@ -174,7 +178,19 @@ export function renderEffectTemplate(template: string, from: number, to: number)
   const displayValue = Math.abs(isRange ? to : from)
   const isPlural = displayValue >= 2
 
-  let out = template.replace(/\{\{([^}]*)\}\}/g, (_, raw: string) => {
+  // Pré-fix défensif : les descriptions sync avant le fix de
+  // `stripEntityPlaceholders` ont leurs blocs `{{~1~2 ...}}` dépouillés des
+  // accolades — il reste `~1~2 ... #2` collé dans le template. On les re-wrap
+  // pour que le pipeline normal puisse les traiter (sans ça, le connecteur
+  // "à -" leakerait dans le rendu mono-valeur).
+  let template2 = template.replace(/~\d~\d([^{#]*?)#2/g, (_, mid: string) => {
+    return `{{~1~2${mid}}}#2`
+  })
+  // Idem pour les marqueurs `~ps` / `~zs` orphelins (pluralisation/genre).
+  template2 = template2.replace(/(?<!\{\{)~p(\w*)/g, '{{~p$1}}')
+  template2 = template2.replace(/(?<!\{\{)~z(\w*)/g, '{{~z$1}}')
+
+  let out = template2.replace(/\{\{([^}]*)\}\}/g, (_, raw: string) => {
     const content = raw
     const trimmed = content.trim()
 
@@ -194,7 +210,16 @@ export function renderEffectTemplate(template: string, from: number, to: number)
   })
 
   out = out.replace(/#1/g, String(from))
-  out = isRange ? out.replace(/#2/g, String(to)) : out.replace(/#2/g, '')
+  if (isRange) {
+    out = out.replace(/#2/g, String(to))
+  } else {
+    // Strip d'abord le connecteur de range orphelin ("à #2", "to #2"…) puis
+    // le `#2` résiduel. Sans ça, un template comme `+#1 à #2 Force` rendu en
+    // mode max-only laisserait "à" pendu entre la valeur et le nom de stat
+    // ("+10 à Force").
+    out = out.replace(/\s*à\s*#2/g, '')
+    out = out.replace(/#2/g, '')
+  }
   out = out.replace(/~\w+/g, '')
 
   return out.replace(/\s+/g, ' ').trim()
@@ -274,6 +299,33 @@ function formatStatEffect(
     rendered = `${valueText} ${characteristicName}`.trim()
   }
 
+  // Variante "max only" : on réutilise le MÊME template DofusDB que `rendered`
+  // mais en lui passant `(maxValue, 0)` — `renderEffectTemplate` détecte que
+  // `to === 0` → isRange=false → strippe les blocs "X à Y" et rend la forme
+  // mono-valeur. Garantit que les libellés sont strictement identiques à ceux
+  // du tooltip standard (même phrasing, même casse, même suffixe).
+  //
+  // Le "jet max" = meilleur résultat de forge :
+  //   - pour un bonus POSITIF (+X à +Y) → la plus GRANDE valeur absolue (+Y)
+  //   - pour un MALUS (-X à -Y avec |X| < |Y|) → la plus PETITE valeur absolue
+  //     (= -X, le moins mauvais)
+  const maxValue =
+    sign > 0
+      ? (absTo || absFrom)
+      : absTo === 0
+        ? absFrom
+        : Math.min(absFrom, absTo)
+  let renderedMax: string
+  if (effect?.description) {
+    renderedMax = renderEffectTemplate(effect.description, maxValue, 0)
+    if (!templateHasLeadingSign(effect.description)) {
+      renderedMax = `${sign > 0 ? '+' : '-'}${renderedMax}`
+    }
+  } else {
+    renderedMax = `${sign > 0 ? '+' : '-'}${maxValue}${pct} ${characteristicName}`.trim()
+  }
+  const valueTextMax = `${sign > 0 ? '+' : '-'}${maxValue}${pct}`
+
   return {
     kind: 'stat',
     order,
@@ -281,6 +333,7 @@ function formatStatEffect(
     characteristicId: charId,
     characteristicName,
     rendered,
+    renderedMax,
     valueText,
     numericValue,
     isPercent,
@@ -359,14 +412,37 @@ function formatWeaponDamageEffect(
   raw: RawItemEffect,
   order: number,
   effect: Effect,
+  characteristicsById: Map<number, Characteristic>,
 ): WeaponDamageEffect {
   const { from, to } = extractRange(raw)
   const minDamage = Math.abs(from)
   const maxDamage = Math.abs(to) || minDamage
-  const elementId = effect.raw != null
-    ? ((effect.raw as Record<string, unknown>).elementId as number | undefined) ?? -1
-    : -1
-  const elementLabel = ELEMENT_ID_TO_LABEL[elementId] ?? 'Inconnu'
+  const elementId = effect.elementId ?? -1
+
+  // Discrimination des 3 sous-natures :
+  //   elementId ≥ 0  → dégât élémentaire classique
+  //   elementId = -1 + useDice=true  → "meilleur élément"
+  //   elementId = -1 + useDice=false → effet utilitaire (poussée/attire)
+  let damageNature: WeaponDamageEffect['damageNature']
+  let elementLabel: string
+  if (elementId >= 0) {
+    damageNature = 'elemental'
+    // Label FR résolu depuis `characteristics.name` (char 88-92 "Terre"/
+    // "Feu"/… côté DofusDB) — aucune string hardcodée.
+    elementLabel = getElementLabelById(characteristicsById, elementId) ?? 'Inconnu'
+  } else if (effect.useDice === true) {
+    damageNature = 'multi-element'
+    // Pas de char dédiée "Meilleur élément" côté DofusDB, c'est une
+    // notion applicative (armes dont les dommages suivent la stat la plus
+    // haute du porteur). Exception documentée.
+    elementLabel = 'Meilleur élément'
+  } else {
+    // Effet utilitaire d'arme (poussée/attire). Le template `effect.description`
+    // (souvent "Repousse de #1 case") porte le texte réel — `elementLabel`
+    // est un fallback si le template manque.
+    elementLabel = 'Poussée'
+    damageNature = 'utility'
+  }
 
   // Préférer le template serveur ("#1 à #2 dommages Neutre") qui est déjà
   // localisé. Fallback manuel si absent.
@@ -382,6 +458,7 @@ function formatWeaponDamageEffect(
     effectId: raw.effectId,
     elementId,
     elementLabel,
+    damageNature,
     minDamage,
     maxDamage,
     rendered,
@@ -487,13 +564,16 @@ export function resolveItemEffects(
       continue
     }
 
-    // Détection arme : effet offensif porté par un coup d'arme.
-    //   category=2 + characteristic=0 → ligne de dégâts élémentaire
-    //   category=2 + characteristic>0 → vol de stat sur hit (PA, PM, …)
+    // Détection arme : tout effet `category === 2` appartient à l'attaque
+    // d'arme et doit s'afficher dans la section "Dommages".
+    //   char=0, useDice=true  → vraie ligne de dégâts (element ∈ [0..4])
+    //   char=0, useDice=false → effet utilitaire (Attire, Repousse…) —
+    //     rendu comme weapon-damage mais sans élément (elementId=-1).
+    //   char>0                → vol/don de stat sur hit (-PA, vol de vie, …)
     if (effect?.category === 2) {
       const charFromEffect = effect.characteristic ?? 0
       if (charFromEffect === 0) {
-        out.push(formatWeaponDamageEffect(raw, i, effect))
+        out.push(formatWeaponDamageEffect(raw, i, effect, refs.characteristicsById))
       } else {
         out.push(formatWeaponHitEffect(raw, i, effect, refs.characteristicsById))
       }

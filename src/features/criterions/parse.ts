@@ -1,11 +1,10 @@
-// DEPRECATED — ne plus utiliser. Les mappings de préfixes étaient du guesswork
-// (CP est en fait "PA", pas "Classe Pandawa" ; CM est "PM", pas "Compagnon").
+// Parser d'expressions de criterion Dofus vers un AST.
 //
-// Utiliser à la place `features/criterions/dofusdb.ts::getReadableCriterion`
-// qui appelle l'endpoint officiel `GET /criterion/<string>` et cache en Dexie.
-//
-// Le fichier est conservé uniquement pour référence historique et fallback
-// ultra-minimal si l'API DofusDB n'est pas atteignable.
+// Les libellés humains ("Succès obtenu", "PA ≥ 12"…) NE SONT PAS rendus ici :
+// DofusDB expose l'endpoint `GET /criterion/<expr>?lang=fr` qui retourne une
+// forme tokenisée lisible — consommé via `features/criterions/dofusdb.ts`.
+// Ce module ne sert qu'à l'évaluation locale (est-ce que le criterion passe
+// ou non ?) — cf. `features/criterions/evaluate.ts::evaluateCriterion`.
 
 export type Operator = '=' | '!' | '>' | '<' | '>=' | '<=' | '!='
 
@@ -26,49 +25,6 @@ export interface CriterionGroup {
 
 export type CriterionNode = CriterionAtom | CriterionGroup
 
-const PREFIX_LABELS: Record<string, string> = {
-  // Joueur
-  PL: 'Niveau joueur',
-  SC: 'Sexe',
-  CB: 'Classe',         // Class (breed)
-  CP: 'Classe',         // Alt class code
-  CM: 'Compagnon',
-  Ms: 'Mission',
-  Mt: 'Mode',
-  ST: 'Statut',
-  // Possession / Objets
-  PO: 'Objet possédé',
-  OI: 'Objet équipé',
-  Pn: 'Panoplie',
-  Pm: 'Personnage',
-  Pj: 'Succès de personnage',
-  // Quêtes / Succès
-  Qa: 'Quête',
-  HA: 'Succès obtenu',
-  HS: 'Étape de succès',
-  // Monstres / Items
-  EM: 'Monstre tué',
-  HD: 'Item obtenu',
-  EA: 'Exploit',
-  EB: 'Invocation',
-  BE: 'Bonus d\u2019événement',
-  DD: 'Donjon terminé',
-  // Zones
-  Sc: 'Subarea',
-  Az: 'Zone',
-  CU: 'Classe de monture',
-}
-
-const OPERATOR_LABELS: Record<Operator, string> = {
-  '=': '=',
-  '!': '≠',
-  '>': '>',
-  '<': '<',
-  '>=': '≥',
-  '<=': '≤',
-  '!=': '≠',
-}
-
 const ATOM_RE = /^([A-Za-z]{1,3})(>=|<=|!=|[=!><])(-?\d+(?:,[\w\d-]+)*)$/
 
 function parseAtom(token: string): CriterionAtom | null {
@@ -88,11 +44,9 @@ function parseAtom(token: string): CriterionAtom | null {
 /** Tokenise une criterion en respectant les parenthèses et les combinators. */
 function tokenize(input: string): CriterionNode {
   const src = input.trim()
-  // Expression récursive : détecte parenthèses et splits par &/| au niveau 0.
   return parseExpr(src, 0, src.length)
 
   function parseExpr(s: string, start: number, end: number): CriterionNode {
-    // Trim outer parentheses wrapping the whole range
     let a = start
     let b = end
     while (a < b && s[a] === ' ') a++
@@ -101,17 +55,13 @@ function tokenize(input: string): CriterionNode {
       return parseExpr(s, a + 1, b - 1)
     }
 
-    // Split by top-level '&' or '|'
     const splits = splitTopLevel(s, a, b)
     if (splits.length === 1) {
-      // Single atom or nested group
       const atom = parseAtom(s.slice(splits[0].start, splits[0].end).trim())
       if (atom) return atom
-      // Non-atom, may be (A&B) — attempt again stripping spaces
       return { kind: 'group', combinator: null, children: [] }
     }
 
-    // Determine dominant combinator (we assume homogeneous for simplicity)
     const combinator = splits[0].sep as '&' | '|'
     const children: CriterionNode[] = splits.map((part) => parseExpr(s, part.start, part.end))
     return { kind: 'group', combinator, children }
@@ -154,36 +104,7 @@ function tokenize(input: string): CriterionNode {
   }
 }
 
-function atomToReadable(atom: CriterionAtom): string {
-  const label = PREFIX_LABELS[atom.prefix] ?? atom.prefix
-  const op = OPERATOR_LABELS[atom.operator] ?? atom.operator
-  const val = atom.value + (atom.args && atom.args.length > 0 ? ` (${atom.args.join(', ')})` : '')
-  return `${label} ${op} ${val}`
-}
-
-function nodeToReadable(node: CriterionNode): string {
-  if ('prefix' in node) return atomToReadable(node)
-  if (node.children.length === 0) return ''
-  if (node.combinator == null || node.children.length === 1) {
-    return nodeToReadable(node.children[0])
-  }
-  const sep = node.combinator === '&' ? ' ET ' : ' OU '
-  return '(' + node.children.map(nodeToReadable).join(sep) + ')'
-}
-
-/** Convertit une chaîne criterion en français lisible. */
-export function readableCriterion(input: string | undefined): string {
-  if (!input || !input.trim()) return ''
-  try {
-    const tree = tokenize(input)
-    return nodeToReadable(tree)
-      .replace(/^\(|\)$/g, '') // enlève les parens extérieures superflues
-  } catch {
-    return input
-  }
-}
-
-/** Parse en arbre (utile pour rendu React plus riche si besoin plus tard). */
+/** Parse une chaîne criterion en AST, utilisé par `evaluateCriterion`. */
 export function parseCriterionTree(input: string | undefined): CriterionNode | null {
   if (!input || !input.trim()) return null
   try {

@@ -2,8 +2,23 @@
 // inutile, pas d'agrégation — tout ça viendra avec l'éditeur de stuff.
 
 import { db, type Stuff } from '@/db/schema'
-import { clampBase, clampParcho, type CharaKey } from './stats'
-import { isTypeAllowedAtSlot, SLOTS, type StuffSlotId } from './slots'
+import {
+  clampBase,
+  clampParcho,
+  maxStatAchievable,
+  pointsAvailableAtLevel,
+  pointsSpentExcluding,
+  type CharaKey,
+} from './stats'
+import {
+  DOFUS_SLOT_IDS,
+  isDofusSlot,
+  isRingSlot,
+  isTypeAllowedAtSlot,
+  otherRingSlot,
+  SLOTS,
+  type StuffSlotId,
+} from './slots'
 
 function uid() {
   return crypto.randomUUID()
@@ -129,16 +144,62 @@ export async function equipItem(
       )
       return
     }
+    // Unicité dans les slots Dofus : un même Dofus/Trophée ne peut occuper
+    // qu'un seul slot parmi dofus1..dofus6. Si l'item est déjà équipé sur
+    // un autre slot Dofus, on le retire de là (déplacement plutôt qu'erreur).
+    if (isDofusSlot(slotId)) {
+      for (const other of DOFUS_SLOT_IDS) {
+        if (other !== slotId && nextSlots[other] === itemId) {
+          delete nextSlots[other]
+        }
+      }
+    }
+    // Unicité partielle pour les anneaux : on peut équiper deux fois le MÊME
+    // anneau dans ring1 + ring2 SAUF s'il appartient à une panoplie (règle
+    // Dofus — les anneaux de panoplie comptent comme "uniques" parce que le
+    // bonus de set nécessite des items distincts). `itemSetId > 0` détecte
+    // l'appartenance à un vrai set (-1 / absent = pas de set).
+    if (isRingSlot(slotId)) {
+      const other = otherRingSlot(slotId)
+      if (other && nextSlots[other] === itemId) {
+        const hasSet =
+          item?.itemSetId != null && item.itemSetId > 0
+        if (hasSet) {
+          // Anneau de panoplie : déplace plutôt que dupliquer.
+          delete nextSlots[other]
+        }
+        // Anneau hors panoplie : on laisse le doublon s'installer.
+      }
+    }
     nextSlots[slotId] = itemId
   }
   await updateStuff(id, { slots: nextSlots })
 }
 
-/** Met à jour un point de stat "base" (points investis) pour une caractéristique. */
+/**
+ * Met à jour un point de stat "base" (points investis) pour une caractéristique.
+ *
+ * Clampe automatiquement la valeur sur le budget de points restants au niveau
+ * visé — tenant compte des paliers (ex: vouloir 150 Force quand il ne reste
+ * que 150 pts → on pose 100, car 150 Force = 100 + 50×2 = 200 pts).
+ *
+ * Si `targetLevel` n'est pas défini sur le stuff, on retombe sur 200 (budget
+ * lvl 200) : c'est la convention déjà utilisée par le `BudgetFooter` pour
+ * afficher "Dispo 995" par défaut, donc l'UX reste cohérente.
+ */
 export async function setBaseStat(id: string, key: CharaKey, value: number): Promise<void> {
   const stuff = await db.stuffs.get(id)
   if (!stuff) return
-  const next = { ...(stuff.base ?? {}), [key]: clampBase(value) }
+  let target = clampBase(value)
+  const effectiveLevel = stuff.targetLevel ?? 200
+  if (effectiveLevel > 1) {
+    const totalBudget = pointsAvailableAtLevel(effectiveLevel)
+    const spentElsewhere = pointsSpentExcluding(stuff.base, key)
+    const remaining = Math.max(0, totalBudget - spentElsewhere)
+    const maxForKey = maxStatAchievable(key, remaining)
+    if (target > maxForKey) target = maxForKey
+  }
+  const next = { ...(stuff.base ?? {}), [key]: target }
   await updateStuff(id, { base: next })
 }
 

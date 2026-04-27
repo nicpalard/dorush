@@ -4,14 +4,17 @@ import { RouterProvider } from 'react-router-dom'
 import { router } from '@/router'
 import { autoHydrateOnBoot } from '@/features/persistence/hydrate'
 import { autoMorphIfStale } from '@/features/persistence/autoMorph'
+import { hydrateMonsterImagesFromDisk } from '@/features/sync/monsterImages'
 import '@/styles/index.css'
 
 // Séquence de boot : hydrate depuis disque si vide, puis morph les ressources
-// dont le mapping a évolué depuis la dernière sync.
+// dont le mapping a évolué depuis la dernière sync, enfin hydrate les Blobs
+// PNG des monstres depuis ./data/monster-images/ (survie à un clear browser).
 void (async () => {
   try {
     await autoHydrateOnBoot()
     await autoMorphIfStale()
+    await hydrateMonsterImagesFromDisk()
   } catch (err) {
     console.warn('[boot]', err)
   }

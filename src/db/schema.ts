@@ -57,6 +57,17 @@ export interface Monster extends DofusEntity {
   spellIds?: number[]
   drops?: MonsterDrop[]
   grades?: MonsterGrade[]
+  /** Chaîne "look" DofusDB (ex: `{4907|||130}`), consommée par le renderer
+   *  `renderer.dofusdb.fr/look/{hex}/full/1/{W}_{H}.png` pour obtenir un rendu
+   *  HD unique au monstre (là où `img` retombe sur le sprite du gfxId partagé). */
+  look?: string
+}
+
+/** Render HD d'un monstre (pré-fetch au sync, servi localement depuis
+ *  IndexedDB via `useMonsterImageUrl`). */
+export interface MonsterImage {
+  id: number
+  blob: Blob
 }
 
 export interface Item extends DofusEntity {
@@ -80,6 +91,34 @@ export interface Dungeon extends DofusEntity {
 export interface Spell extends DofusEntity {
   typeId?: number
   spellLevelIds?: number[]
+}
+
+/**
+ * État de sort (SpellStateData DofusDB). C'est ce qu'un sort peut appliquer
+ * sur une cible (ex: "Armé", "Reprise de Volée"). Référencé par :
+ *   - `effect.value` des effets `État #3` / `Enlève l'état` / `Désactive l'état`
+ *   - `statesCriterion` d'un grade ("HS=3360" = être dans l'état 3360)
+ *
+ * On stocke local pour ne pas dépendre d'un fetch DofusDB à chaque rendu.
+ */
+export interface SpellState extends DofusEntity {
+  /** Liste d'effectIds permanents que l'état applique tant qu'actif. */
+  effectsIds?: number[]
+  /** Flags de contrôle — preventsSpellCast, invulnerable, cantBeMoved, etc. */
+  preventsSpellCast?: boolean
+  preventsFight?: boolean
+  invulnerable?: boolean
+  invulnerableMelee?: boolean
+  invulnerableRange?: boolean
+  cantBeMoved?: boolean
+  cantBePushed?: boolean
+  cantDealDamage?: boolean
+  cantSwitchPosition?: boolean
+  cantTackle?: boolean
+  cantBeTackled?: boolean
+  incurable?: boolean
+  isSilent?: boolean
+  isMainState?: boolean
 }
 
 /**
@@ -144,6 +183,19 @@ export interface Effect extends DofusEntity {
   boost?: boolean
   active?: boolean
   effectPowerRate?: number
+  /**
+   * Discriminant clé : `true` = range de dégâts (weapon damage line, roll
+   * from-to), `false` = effet utilitaire à valeur fixe (Attire, Repousse…).
+   * Sans ce champ, les pulls/pushes étaient faussement rendus comme lignes
+   * de dégâts multi-élément dans la section "Dommages".
+   */
+  useDice?: boolean
+  /**
+   * Élément de l'effet : 0=Neutre, 1=Terre, 2=Feu, 3=Eau, 4=Air, -1=aucun.
+   * Lu par le morph pour alimenter `WeaponDamageEffect.elementId` sans avoir
+   * à replonger dans `effect.raw`.
+   */
+  elementId?: number
 }
 
 export interface Breed extends DofusEntity {
@@ -162,6 +214,14 @@ export interface Achievement extends DofusEntity {
   points?: number
   objectiveIds?: number[]
   rewardIds?: number[]
+  /**
+   * Liste des autres succès dont la complétion est *requise* pour valider
+   * celui-ci. Source : `raw.need.achievements` côté DofusDB. Présent sur les
+   * "méta-succès" (ex: 771 "Quelques poils au menton" qui agrège 487/571/574).
+   * Vide ou undefined = succès atomique. Indexé multi-entry pour requêter
+   * "quels métas dépendent de X" en O(1).
+   */
+  needsAchievementIds?: number[]
 }
 
 export interface AchievementObjective extends DofusEntity {
@@ -230,18 +290,22 @@ export type StepAction =
        */
       strategyVideoUrl?: string
       note?: string
+      /** Action repliée dans l'éditeur (UI persisté). Default = dépliée. */
+      collapsed?: boolean
     }
   | {
       id: string
       kind: 'change-breed'
       breedId: number
       note?: string
+      collapsed?: boolean
     }
   | {
       id: string
       kind: 'equip-stuff'
       stuffId: string
       note?: string
+      collapsed?: boolean
     }
   | {
       id: string
@@ -249,7 +313,12 @@ export type StepAction =
       subareaId: number
       /** Durée estimée de farm en minutes (optionnel). */
       durationMin?: number
+      /** Niveau cible à atteindre en farmant la zone (optionnel). Sert de cap
+       *  inférieur dans le calcul d'XP de la route — équivalent à un
+       *  `reach-level` implicite après le farm. */
+      targetLevel?: number
       note?: string
+      collapsed?: boolean
     }
   | {
       id: string
@@ -259,12 +328,14 @@ export type StepAction =
       /** Coordonnées Dofus (ex: { x: 4, y: -19 }). */
       coords?: { x: number; y: number }
       note?: string
+      collapsed?: boolean
     }
   | {
       id: string
       kind: 'reach-level'
       level: number
       note?: string
+      collapsed?: boolean
     }
 
 export type StepActionKind = StepAction['kind']
@@ -306,6 +377,10 @@ export interface Step {
   /** Ressources libres (images, liens, vidéos) attachées à l'étape. */
   resources: StepResource[]
   done?: boolean
+  /** Étape repliée dans l'éditeur (UI). Persisté pour survivre aux reloads
+   *  et au passage entre routes — un même `Step` reste plié si l'utilisateur
+   *  l'a explicitement replié. Default = déplié. */
+  collapsed?: boolean
   createdAt: number
   updatedAt: number
 }
@@ -436,6 +511,8 @@ export class SpeedRushDB extends Dexie {
   achievementRewards!: Table<AchievementReward, number>
   spellVariants!: Table<SpellVariant, number>
   spellLevels!: Table<SpellLevel, number>
+  spellStates!: Table<SpellState, number>
+  monsterImages!: Table<MonsterImage, number>
 
   kvStore!: Table<KvEntry, string>
   criterionReadables!: Table<CriterionReadable, string>
@@ -672,6 +749,44 @@ export class SpeedRushDB extends Dexie {
       })
     })
 
+    // v20 — nettoie les placeholders DofusDB (`{{spell,X,Y::text}}`) dans les
+    // champs `name` et `description` de toutes les tables d'entités. Évite
+    // de re-sync — on peut stripper en place. Identique à ce que fait désormais
+    // `resources.ts::base()` pour tout nouveau sync.
+    this.version(20).upgrade(async (tx) => {
+      const REF_WITH_META = /\{\{[^}]*?::([^}]*?)\}\}/g
+      const REF_BARE = /\{\{([^}]*?)\}\}/g
+      const strip = (s: unknown): unknown => {
+        if (typeof s !== 'string') return s
+        if (!s.includes('{{')) return s
+        return s.replace(REF_WITH_META, '$1').replace(REF_BARE, '$1')
+      }
+      const tables = [
+        'monsters', 'items', 'dungeons', 'spells', 'quests', 'npcs', 'areas',
+        'subareas', 'itemSets', 'itemTypes', 'itemSuperTypes', 'monsterRaces',
+        'jobs', 'effects', 'breeds', 'characteristics', 'achievements',
+        'spellVariants', 'spellLevels', 'achievementRewards',
+        'achievementObjectives', 'spellStates',
+      ]
+      for (const t of tables) {
+        await tx.table(t).toCollection().modify((row) => {
+          if (!row || typeof row !== 'object') return
+          const r = row as Record<string, unknown>
+          const n = strip(r.name)
+          if (n !== r.name) r.name = n
+          const d = strip(r.description)
+          if (d !== r.description) r.description = d
+        })
+      }
+    })
+
+    // v19 — nouvelle table spellStates (sync depuis DofusDB /spell-states).
+    // Permet de résoudre localement les états référencés par les effets
+    // "État #3", "Enlève l'état", "Désactive l'état" sans dépendre de l'API.
+    this.version(19).stores({
+      spellStates: 'id, slug, name',
+    })
+
     // v18 — backfill des nouveaux champs des spellLevels (minPlayerLevel,
     // spellBreed, statesCriterion, cooldowns) depuis le champ `raw`.
     this.version(18).upgrade(async (tx) => {
@@ -693,6 +808,35 @@ export class SpeedRushDB extends Dexie {
         }
       })
     })
+
+    // v21 — nouvelle table monsterImages (Blob PNG pré-fetch depuis le
+    // renderer DofusDB). On dump tout en local pour ne jamais dépendre de
+    // api.dofusdb.fr à l'affichage, et pour survivre à une éventuelle
+    // fermeture du site (cf. stratégie dump-first).
+    this.version(21).stores({
+      monsterImages: 'id',
+    })
+
+    // v22 — meta-succès : ajoute l'index multi-entry `*needsAchievementIds`
+    // sur `achievements` et backfille depuis `raw.need.achievements`.
+    // Permet de matcher en O(1) "quel(s) méta(s) dépend(ent) d'un succès X".
+    this.version(22)
+      .stores({
+        achievements: 'id, slug, name, level, categoryId, *needsAchievementIds',
+      })
+      .upgrade(async (tx) => {
+        await tx.table('achievements').toCollection().modify((row) => {
+          if (!row || typeof row !== 'object') return
+          const r = row as Record<string, unknown>
+          if (Array.isArray(r.needsAchievementIds)) return
+          const raw = r.raw as Record<string, unknown> | undefined
+          const need = raw?.need as Record<string, unknown> | undefined
+          const arr = need?.achievements
+          if (Array.isArray(arr) && arr.every((x) => typeof x === 'number')) {
+            r.needsAchievementIds = arr as number[]
+          }
+        })
+      })
 
     // v17 — re-extrait monsterRefs depuis le readableCriterion pour les
     // objectives de type `EH>challengeId` (réussir un challenge). Le challenge
