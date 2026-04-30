@@ -48,6 +48,8 @@ import {
 import { useCharIsPercent, useStuffBonuses, type ActiveSetBonus } from '@/features/stuffs/aggregate'
 import { useEffectiveStuffLevel } from '@/features/stuffs/level'
 import { evaluateCriterion } from '@/features/criterions/evaluate'
+import { buildStuffCriterionContext } from '@/features/stuffs/criterionContext'
+import { useCharacterSettings } from '@/features/character/settings'
 import { useStuffRenderUrl } from '@/features/stuffs/lookRenderer'
 import { BreedPickerModal } from '@/components/routes/BreedPickerModal'
 import { AutoGenPanel } from '@/components/stuffs/AutoGenPanel'
@@ -205,7 +207,29 @@ export function StuffDetailPage() {
     }
     return undefined
   }, [pickerSlotId, stuff, otherRingItem])
-  const bonuses = useStuffBonuses(stuff ?? undefined)
+  // Mode auto-gen : on calcule les bonus sur un stuff "preview" qui reflète
+  // les `proposedSlots` du solveur (et garde les slots verrouillés à leur
+  // valeur originale). Ainsi le panneau de stats à droite (rés/dmg/forge/
+  // panoplies) montre bien le résultat du build proposé, pas du build sauvé.
+  const previewStuff = useMemo<Stuff | undefined>(() => {
+    if (!stuff) return undefined
+    if (!autoGenMode || !proposedSlots) return stuff
+    const nextSlots = { ...stuff.slots }
+    for (const slotId of Object.keys(stuff.slots) as StuffSlotId[]) {
+      if (lockedSlots.has(slotId)) continue
+      const proposed = proposedSlots[slotId]
+      if (proposed !== undefined) nextSlots[slotId] = proposed
+    }
+    // Aussi : prendre les slots qui sont undefined sur le stuff actuel mais
+    // que le solveur a proposés (sinon le bonus de la pièce neuve serait perdu).
+    for (const [slotId, itemId] of Object.entries(proposedSlots) as [StuffSlotId, number | null | undefined][]) {
+      if (lockedSlots.has(slotId)) continue
+      if (itemId == null) continue
+      if (nextSlots[slotId] === undefined) nextSlots[slotId] = itemId
+    }
+    return { ...stuff, slots: nextSlots }
+  }, [stuff, autoGenMode, proposedSlots, lockedSlots])
+  const bonuses = useStuffBonuses(previewStuff ?? undefined)
   const isPercent = useCharIsPercent()
   const pctSuffix = (charId: number) => (isPercent[charId] ? '%' : '')
   const characteristics = useLiveQuery(() => db.characteristics.toArray(), [], [])
@@ -216,6 +240,8 @@ export function StuffDetailPage() {
   // ⚠ Hook AVANT les early returns pour respecter les rules-of-hooks React.
   // `useEffectiveStuffLevel` accepte un stuff undefined (renvoie 0).
   const derivedLevel = useEffectiveStuffLevel(stuff ?? undefined)
+  // Profil joueur — appelé inconditionnellement (hook), consommé plus bas.
+  const characterSettings = useCharacterSettings()
 
   if (stuff === undefined) return <p className="text-white/80">Chargement…</p>
   if (!stuff) {
@@ -254,28 +280,17 @@ export function StuffDetailPage() {
   const rangeTotal = BASE_PO + itemBonusFor(itemsBonus, CHAR.portee) + altBonus
   const invocTotal = BASE_INVOCATIONS + itemBonusFor(itemsBonus, CHAR.invocations)
 
-  // Contexte pour l'évaluation des critères d'équipement des items.
-  // On y injecte : niveau, PA/PM effectifs, 6 stats totales, set counts
-  // (pour Pk) et positions de slot occupées (pour Pn).
-  const occupiedPositions = new Set<number>()
-  for (const slotId of Object.keys(stuff.slots) as StuffSlotId[]) {
-    if (stuff.slots[slotId] != null) {
-      occupiedPositions.add(SLOT_POSITION[slotId])
-    }
-  }
-  const criterionContext = {
-    level: effectiveLevel,
-    paTotal,
-    pmTotal,
-    strength:     statTotal(stuff.base, stuff.parcho, itemsBonus, 'strength'),
-    chance:       statTotal(stuff.base, stuff.parcho, itemsBonus, 'chance'),
-    intelligence: statTotal(stuff.base, stuff.parcho, itemsBonus, 'intelligence'),
-    agility:      statTotal(stuff.base, stuff.parcho, itemsBonus, 'agility'),
-    wisdom:       statTotal(stuff.base, stuff.parcho, itemsBonus, 'wisdom'),
-    vitality:     vitalityTotal,
-    setCountsBySetId: bonuses.setCountsBySetId,
-    occupiedPositions,
-  }
+  // Contexte pour l'évaluation des critères d'équipement des items — même
+  // builder partagé avec `StuffCard` (page /stuffs) pour garantir des
+  // résultats cohérents entre la liste et le détail. En mode auto-gen on
+  // override les slots avec `previewStuff.slots` (= proposedSlots) pour que
+  // les badges "criterion failed" reflètent le build en cours d'aperçu.
+  const criterionContext = buildStuffCriterionContext(
+    stuff,
+    bonuses,
+    previewStuff?.slots,
+    characterSettings,
+  )
 
   // Stats élémentaires totales (base + parcho + items) — utilisées pour
   // les stats secondaires dérivées (init, pods, tacle, fuite, prospec).
@@ -1276,7 +1291,7 @@ function SlotSquare({
 
   let borderCls: string
   if (criterionFailed) {
-    borderCls = 'border-2 border-blood-500 bg-blood-900/20 ring-1 ring-blood-500/40 shadow-[0_0_12px_rgba(200,30,60,0.35)]'
+    borderCls = 'border-2 border-rouge-500 bg-rouge-900/20 ring-1 ring-rouge-500/40 shadow-[0_0_12px_rgba(239,68,68,0.45)]'
   } else if (locked) {
     borderCls = 'border-2 border-amber-500/80 bg-amber-900/15 shadow-[0_0_8px_rgba(252,211,77,0.35)]'
   } else if (isChanged) {

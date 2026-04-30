@@ -61,6 +61,17 @@ export default {
           600: '#d9a21a',
           700: '#a67a12',
         },
+        // Rouge erreur (criterions failed, suppressions, alertes danger).
+        // Distinct du `blood` (= magenta accent) pour ne pas confondre.
+        rouge: {
+          300: '#fca5a5',
+          400: '#f87171',
+          500: '#ef4444',
+          600: '#dc2626',
+          700: '#b91c1c',
+          800: '#991b1b',
+          900: '#7f1d1d',
+        },
       },
       fontFamily: {
         display: ['"Sora"', '"Outfit"', 'ui-sans-serif', 'system-ui'],

@@ -15,6 +15,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, type Stuff, type Characteristic } from '@/db/schema'
+import { useCharacterSettings } from '@/features/character/settings'
 import {
   buildDamageByChar,
   buildSnapshot,
@@ -25,6 +26,7 @@ import {
   type DamageElement,
   type OptimizeParams,
   type OptimizeRun,
+  type SearchParams,
   type SlotScores,
   type SolutionSlots,
 } from '@/features/stuffs/optimize'
@@ -104,6 +106,9 @@ export function AutoGenPanel({
   const [params, setParams] = useState<OptimizeParams>(() => initParams(stuff))
   const [damageElements, setDamageElements] = useState<DamageElement[]>(['earth'])
   const [damageAxis, setDamageAxis] = useState<DamageAxis>('all')
+  // Crit OFF par défaut : sans CC% poursuivi, le Dmg crit flat ne contribue
+  // presque rien à l'espérance. On les couple via un seul toggle.
+  const [damageCrit, setDamageCrit] = useState(false)
   const [activePresetId, setActivePresetId] = useState<string | null>(null)
   // Sections actuellement DÉPLIÉES. Default vide = tout replié pour ne pas
   // noyer l'utilisateur — il déplie ce qu'il veut, ou un preset déplie
@@ -125,6 +130,8 @@ export function AutoGenPanel({
   const elementLabels = useElementLabels()
   const characteristics = useLiveQuery(() => db.characteristics.toArray(), [], [])
   const providedChars = useItemProvidedCharIds()
+  // Profil joueur — alimente les criterions PG/PS/Ps/Pa/PE/PJ pendant la solve.
+  const characterSettings = useCharacterSettings()
 
   useEffect(() => () => { runRef.current?.cancel() }, [])
 
@@ -164,7 +171,7 @@ export function AutoGenPanel({
     if (!preset) return
     let byChar: Record<number, { weight?: number; min?: number }> = {}
     if (preset.parametric === 'damage') {
-      byChar = buildDamageByChar({ elements: damageElements, axis: damageAxis })
+      byChar = buildDamageByChar({ elements: damageElements, axis: damageAxis, crit: damageCrit })
     } else if (preset.build) {
       byChar = preset.build()
     }
@@ -204,8 +211,27 @@ export function AutoGenPanel({
     onProposedScores(null)
     setPhase('building')
     try {
-      const finalParams = { ...params, lockedSlots }
-      const snapshot = await buildSnapshot(finalParams)
+      const finalParams = {
+        ...params,
+        lockedSlots,
+        playerProfile: {
+          breedId: characterSettings.breedId,
+          sex: characterSettings.sex,
+          alignmentSide: characterSettings.alignmentSide,
+          alignmentLevel: characterSettings.alignmentLevel,
+          subscribed: characterSettings.subscribed,
+          jobLevels: characterSettings.jobLevels,
+        },
+      }
+      // Items des slots verrouillés → pinnés dans le snapshot pour qu'ils
+      // soient toujours dans le pool (pas élagués pour cause de "pas de
+      // carac pertinente" — sinon leur bonus serait perdu côté solveur).
+      const pinnedItemIds = new Set<number>()
+      for (const slotId of lockedSlots) {
+        const id = stuff.slots[slotId]
+        if (typeof id === 'number') pinnedItemIds.add(id)
+      }
+      const snapshot = await buildSnapshot(finalParams, pinnedItemIds)
       setPhase('running')
       const initialSlots: SolutionSlots = {}
       for (const slotId of lockedSlots) {
@@ -391,7 +417,7 @@ export function AutoGenPanel({
                           ? damageElements.filter((x) => x !== id)
                           : [...damageElements, id]
                         setDamageElements(next)
-                        const byChar = buildDamageByChar({ elements: next, axis: damageAxis })
+                        const byChar = buildDamageByChar({ elements: next, axis: damageAxis, crit: damageCrit })
                         setParams((p) => ({ ...p, byChar }))
                       }}
                       disabled={running}
@@ -416,7 +442,7 @@ export function AutoGenPanel({
                     type="button"
                     onClick={() => {
                       setDamageAxis(a.id)
-                      const byChar = buildDamageByChar({ elements: damageElements, axis: a.id })
+                      const byChar = buildDamageByChar({ elements: damageElements, axis: a.id, crit: damageCrit })
                       setParams((p) => ({ ...p, byChar }))
                     }}
                     disabled={running}
@@ -430,6 +456,36 @@ export function AutoGenPanel({
                   </button>
                 ))}
               </div>
+            </div>
+            <div>
+              <div className="text-[9px] uppercase tracking-wider text-white/50 mb-1">
+                Crit
+              </div>
+              <label className="flex items-start gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={damageCrit}
+                  onChange={(e) => {
+                    const next = e.target.checked
+                    setDamageCrit(next)
+                    const byChar = buildDamageByChar({
+                      elements: damageElements,
+                      axis: damageAxis,
+                      crit: next,
+                    })
+                    setParams((p) => ({ ...p, byChar }))
+                  }}
+                  disabled={running}
+                  className="accent-gold-500 mt-0.5"
+                />
+                <span className="text-[11px] text-white/80 leading-snug">
+                  Build crit (CC% + Dmg crit ensemble)
+                  <span className="block text-[9px] text-white/40 leading-tight">
+                    sans CC% poursuivi, le Dmg crit n'apporte presque rien à
+                    l'espérance — coupler les deux ou aucun
+                  </span>
+                </span>
+              </label>
             </div>
           </div>
         )}
@@ -558,6 +614,25 @@ export function AutoGenPanel({
               Altération forgemagie (+1 PA / +1 PM / +1 PO)
             </span>
           </label>
+          <label className="flex items-start gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={params.strictCriterions}
+              onChange={(e) =>
+                setParams((p) => ({ ...p, strictCriterions: e.target.checked }))
+              }
+              disabled={running}
+              className="accent-gold-500 mt-0.5"
+            />
+            <span className="text-white/80 leading-snug">
+              <span>Criterions stricts</span>
+              <span className="block text-[10px] text-white/50 leading-tight">
+                exclut tout item dont le criterion est non vérifiable (quête,
+                inventaire…). Plus sûr, mais retire des items potentiellement
+                équipables en jeu.
+              </span>
+            </span>
+          </label>
           <label className="flex items-center gap-2">
             <span className="text-white/50 uppercase tracking-wider text-[10px] shrink-0">
               Niv. max items
@@ -579,7 +654,179 @@ export function AutoGenPanel({
           </label>
         </div>
       </div>
+
+      {/* Réglages de recherche — pour pousser l'algo plus loin si "il essai pas
+          assez d'items". Coût compute monte vite, garder modéré sauf besoin. */}
+      <SearchPresetsAndAdvanced
+        search={params.search}
+        onChange={(s) => setParams((p) => ({ ...p, search: s }))}
+        disabled={running}
+      />
     </aside>
+  )
+}
+
+/* ─── Réglages de recherche ─── */
+
+const SEARCH_PRESETS: Array<{ id: string; label: string; hint: string; values: SearchParams }> = [
+  {
+    id: 'fast',
+    label: 'Rapide',
+    hint: 'Résultats en ~2s. Beam=10, swap top-5, 20 passes.',
+    values: { beamWidth: 10, multiSwapTopK: 5, hillClimbMaxPasses: 20 },
+  },
+  {
+    id: 'balanced',
+    label: 'Équilibré',
+    hint: 'Compromis. Beam=25, swap top-15, 30 passes.',
+    values: { beamWidth: 25, multiSwapTopK: 15, hillClimbMaxPasses: 30 },
+  },
+  {
+    id: 'thorough',
+    label: 'Intensif',
+    hint: 'Long mais creuse à fond. Beam=50, swap top-30, 50 passes.',
+    values: { beamWidth: 50, multiSwapTopK: 30, hillClimbMaxPasses: 50 },
+  },
+]
+
+function searchPresetMatches(p: SearchParams, preset: SearchParams): boolean {
+  return (
+    p.beamWidth === preset.beamWidth &&
+    p.multiSwapTopK === preset.multiSwapTopK &&
+    p.hillClimbMaxPasses === preset.hillClimbMaxPasses
+  )
+}
+
+function SearchPresetsAndAdvanced({
+  search,
+  onChange,
+  disabled,
+}: {
+  search: SearchParams
+  onChange: (s: SearchParams) => void
+  disabled?: boolean
+}) {
+  const [open, setOpen] = useState(false)
+  const activePreset = SEARCH_PRESETS.find((p) => searchPresetMatches(search, p.values))
+
+  return (
+    <div>
+      <div className="flex items-center justify-between mb-2">
+        <div className="text-[10px] uppercase tracking-wider text-gold-300 font-display">
+          Intensité de recherche
+        </div>
+        <button
+          type="button"
+          onClick={() => setOpen((o) => !o)}
+          className="text-[10px] text-white/50 hover:text-white"
+        >
+          {open ? '−' : '+'} Avancé
+        </button>
+      </div>
+      {/* Presets : 1-clic */}
+      <div className="flex gap-1.5 mb-2">
+        {SEARCH_PRESETS.map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            onClick={() => onChange(p.values)}
+            disabled={disabled}
+            title={p.hint}
+            className={`flex-1 px-2 py-1 rounded-sm border text-[11px] uppercase tracking-wider transition-colors ${
+              activePreset?.id === p.id
+                ? 'bg-gold-500/20 border-gold-500 text-gold-100'
+                : 'border-arcane-500/40 text-white/70 hover:border-gold-500/60 hover:text-white'
+            } disabled:opacity-40`}
+          >
+            {p.label}
+          </button>
+        ))}
+      </div>
+      {/* Sliders avancés — repliés par défaut */}
+      {open && (
+        <div className="space-y-2 p-2 rounded-sm border border-arcane-500/25 bg-ink-900/30">
+          <SearchSlider
+            label="Beam width"
+            value={search.beamWidth}
+            min={1}
+            max={100}
+            step={1}
+            hint="Builds partiels gardés à chaque slot"
+            onChange={(v) => onChange({ ...search, beamWidth: v })}
+            disabled={disabled}
+          />
+          <SearchSlider
+            label="Swap top-K"
+            value={search.multiSwapTopK}
+            min={1}
+            max={50}
+            step={1}
+            hint="Candidats par slot considérés en 2/3-swap"
+            onChange={(v) => onChange({ ...search, multiSwapTopK: v })}
+            disabled={disabled}
+          />
+          <SearchSlider
+            label="Max passes"
+            value={search.hillClimbMaxPasses}
+            min={1}
+            max={100}
+            step={1}
+            hint="Passes max de hill climb"
+            onChange={(v) => onChange({ ...search, hillClimbMaxPasses: v })}
+            disabled={disabled}
+          />
+        </div>
+      )}
+    </div>
+  )
+}
+
+function SearchSlider({
+  label,
+  value,
+  min,
+  max,
+  step,
+  hint,
+  onChange,
+  disabled,
+}: {
+  label: string
+  value: number
+  min: number
+  max: number
+  step: number
+  hint: string
+  onChange: (v: number) => void
+  disabled?: boolean
+}) {
+  return (
+    <div className="grid grid-cols-[80px_1fr_36px] gap-1.5 items-center text-[11px]">
+      <div className="text-white/70" title={hint}>
+        {label}
+      </div>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        disabled={disabled}
+        className="accent-gold-500 disabled:opacity-40"
+      />
+      <input
+        type="number"
+        min={min}
+        max={max}
+        value={value}
+        onChange={(e) =>
+          onChange(Math.max(min, Math.min(max, Number(e.target.value) || min)))
+        }
+        disabled={disabled}
+        className="w-9 bg-ink-900/60 border border-gold-800/40 rounded-sm px-1 py-0.5 text-center tabular-nums text-white/90 focus:outline-none focus:border-gold-500 disabled:opacity-40"
+      />
+    </div>
   )
 }
 

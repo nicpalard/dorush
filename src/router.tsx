@@ -18,6 +18,8 @@ import { RouteEditorPage } from '@/pages/RouteEditorPage'
 import { SyncPage } from '@/pages/SyncPage'
 import { StuffsPage } from '@/pages/StuffsPage'
 import { StuffDetailPage } from '@/pages/StuffDetailPage'
+import { XpExplorerPage } from '@/pages/XpExplorerPage'
+import { SpellExplorerPage } from '@/pages/SpellExplorerPage'
 
 export const router = createBrowserRouter([
   {
@@ -41,6 +43,8 @@ export const router = createBrowserRouter([
       { path: 'routes/:id', element: <RouteEditorPage /> },
       { path: 'stuffs', element: <StuffsPage /> },
       { path: 'stuffs/:id', element: <StuffDetailPage /> },
+      { path: 'xp-explorer', element: <XpExplorerPage /> },
+      { path: 'spell-explorer', element: <SpellExplorerPage /> },
       { path: 'sync', element: <SyncPage /> },
       { path: '*', element: <Navigate to="/" replace /> },
     ],

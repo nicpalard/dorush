@@ -26,10 +26,13 @@ export {
 export {
   COMBAT_CAPS,
   createEmptyParams,
+  DEFAULT_SEARCH,
   mergeByChar,
   type CharParam,
   type OptimizeParams,
+  type PlayerProfile,
   type Preset,
+  type SearchParams,
 } from './params'
 
 export { buildSnapshot } from './snapshot'

@@ -31,6 +31,8 @@ import { HeroHp, HeroMedallion } from '@/components/stuffs/StatMedallion'
 import { getCharacteristicIcon } from '@/assets/icons/characteristics'
 import { deleteStuff, duplicateStuff, updateStuff } from '@/features/stuffs/stuffActions'
 import { evaluateCriterion, type CriterionContext } from '@/features/criterions/evaluate'
+import { buildStuffCriterionContext } from '@/features/stuffs/criterionContext'
+import { useCharacterSettings } from '@/features/character/settings'
 import { useStuffRenderUrl } from '@/features/stuffs/lookRenderer'
 import { BreedPickerModal } from '@/components/routes/BreedPickerModal'
 import { useState } from 'react'
@@ -125,23 +127,16 @@ export function StuffCard({
   const poTotal = BASE_PO + itemBonusFor(itemsBonus, C.portee) + altBonus
   const invocTotal = BASE_INVOCATIONS + itemBonusFor(itemsBonus, C.invocations)
 
-  const occupiedPositions = new Set<number>()
-  for (const slotId of Object.keys(stuff.slots) as Array<keyof typeof SLOT_POSITION>) {
-    if (stuff.slots[slotId] != null) occupiedPositions.add(SLOT_POSITION[slotId])
-  }
-  const criterionContext: CriterionContext = {
-    level: effectiveLevel,
-    paTotal,
-    pmTotal,
-    strength:     statTotal(stuff.base, stuff.parcho, itemsBonus, 'strength'),
-    chance:       statTotal(stuff.base, stuff.parcho, itemsBonus, 'chance'),
-    intelligence: statTotal(stuff.base, stuff.parcho, itemsBonus, 'intelligence'),
-    agility:      statTotal(stuff.base, stuff.parcho, itemsBonus, 'agility'),
-    wisdom:       statTotal(stuff.base, stuff.parcho, itemsBonus, 'wisdom'),
-    vitality:     statTotal(stuff.base, stuff.parcho, itemsBonus, 'vitality'),
-    setCountsBySetId: bonuses.setCountsBySetId,
-    occupiedPositions,
-  }
+  // Source de vérité unique partagée avec StuffDetailPage : utilise
+  // `stuff.targetLevel` (= niveau du PERSO) pour le check `Pl`, pas le
+  // niveau dérivé des items. Profil joueur injecté pour `PG`/`PS`/`Ps`/etc.
+  const characterSettings = useCharacterSettings()
+  const criterionContext: CriterionContext = buildStuffCriterionContext(
+    stuff,
+    bonuses,
+    undefined,
+    characterSettings,
+  )
 
   const intel   = statTotal(stuff.base, stuff.parcho, itemsBonus, 'intelligence')
   const force   = statTotal(stuff.base, stuff.parcho, itemsBonus, 'strength')
@@ -421,7 +416,7 @@ function CardItemSlot({
   const failed = equipped && evaluateCriterion(criterion, criterionContext) === 'failed'
 
   const cls = failed
-    ? 'border-2 border-blood-500 bg-blood-900/20 ring-1 ring-blood-500/40 shadow-[0_0_12px_rgba(200,30,60,0.35)]'
+    ? 'border-2 border-rouge-500 bg-rouge-900/20 ring-1 ring-rouge-500/40 shadow-[0_0_12px_rgba(239,68,68,0.45)]'
     : equipped
       ? 'border border-gold-700/50 bg-ink-800/70'
       : 'border border-dashed border-arcane-500/20 bg-ink-900/40'

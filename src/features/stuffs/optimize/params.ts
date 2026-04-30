@@ -33,13 +33,19 @@ export interface CharParam {
 }
 
 /** Caps "naturels" en combat — score capé pour ne pas récompenser l'overshoot.
- *  PA = 12, PM = 6, PO = 6 (au-delà = inutile in-game, mais l'item peut
- *  rester compétitif via ses autres stats donc on ne l'éjecte pas).
+ *
+ *   PA = 12, PM = 6, PO = 6 (au-delà = inutile in-game).
+ *   CC% = 95 (au-delà inutile : ~5% d'échec critique permanent en Dofus,
+ *     donc 95% = max effectif en pratique).
+ *
+ *  L'item peut rester compétitif via ses autres stats : on ne rejette pas,
+ *  on plafonne juste sa contribution sur la carac saturée.
  *  Codé en constante (canonique Dofus, pas configurable). */
 export const COMBAT_CAPS: Readonly<Record<number, number>> = {
   1:  12, // PA
   23: 6,  // PM
   19: 6,  // PO
+  18: 95, // CC% — au-delà = waste (échec critique)
 }
 
 export interface OptimizeParams {
@@ -70,6 +76,57 @@ export interface OptimizeParams {
    *     perso qui a 150 base + 50 d'items, etc.)
    */
   baseStats: Record<number, number>
+
+  /**
+   * Réglages d'intensité de la recherche. Plus large/profond = meilleur
+   * résultat mais plus lent. Valeurs par défaut : compromis vitesse/qualité.
+   */
+  search: SearchParams
+
+  /**
+   * Profil joueur — alimente les criterions `PG` (classe), `PS` (sexe),
+   * `Ps` (alignement), `Pa` (niv. align.), `PE` (abo), `PJ` (métiers).
+   * Sans ces données, les criterions associés retournent `unknown` et leur
+   * traitement dépend du mode (cf. `strictCriterions`).
+   */
+  playerProfile?: PlayerProfile
+
+  /**
+   * Mode strict des criterions : si `true`, tout criterion qui retourne
+   * `unknown` (= prefix non géré, ou state runtime non inférable comme
+   * `PO`/`Qa`/`HS`) est traité comme `failed` → l'item est exclu.
+   * Garantie que le solveur ne propose que des items où on a pu vérifier
+   * 100% des criterions. Default `true` (sécurité par défaut).
+   */
+  strictCriterions: boolean
+}
+
+export interface PlayerProfile {
+  breedId?: number
+  sex?: 0 | 1
+  alignmentSide?: 0 | 1 | 2 | 3
+  alignmentLevel?: number
+  subscribed?: boolean
+  jobLevels?: Record<number, number>
+}
+
+export interface SearchParams {
+  /** Beam search : nb de partials conservés à chaque slot. K=1 = greedy pur,
+   *  K=10 défaut, K≥30 = exhaustif modéré. Coût quasi linéaire. */
+  beamWidth: number
+  /** Multi-swap : top-K candidats par slot considérés en 2/3-swap (un item
+   *  peut être 6e en intrinsèque mais devenir #1 en complétant une pano).
+   *  Coût combinatoire (K^swapSize). */
+  multiSwapTopK: number
+  /** Hill climb : nb max de passes avant abandon. Le hill climb converge
+   *  généralement en 2-4 passes ; cette borne est anti-boucle. */
+  hillClimbMaxPasses: number
+}
+
+export const DEFAULT_SEARCH: Readonly<SearchParams> = {
+  beamWidth: 10,
+  multiSwapTopK: 5,
+  hillClimbMaxPasses: 20,
 }
 
 /**
@@ -112,5 +169,7 @@ export function createEmptyParams(opts?: {
     lockedSlots: opts?.lockedSlots ?? [],
     alterationEnabled: opts?.alterationEnabled ?? true,
     baseStats: opts?.baseStats ?? {},
+    search: { ...DEFAULT_SEARCH },
+    strictCriterions: true,
   }
 }

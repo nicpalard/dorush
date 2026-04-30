@@ -1,10 +1,19 @@
 // Score linéaire d'un build + check des hard constraints.
 //
-// Score = Σ w[c] × min(bonus[c], cap[c])
+// Score = Σ w[c] × min(bonus[c], cap[c])  +  bonus[PASSIF_KEY]
 // Le min(.,cap) sert pour PA/PM/PO uniquement : au-delà du cap canonique
 // in-game (12/6/6), tout PA/PM/PO supplémentaire est inutile, donc score=0
 // — mais l'item peut rester compétitif via ses *autres* stats. On ne rejette
 // jamais un item qui dépasse le cap, on plafonne juste sa contribution.
+//
+// Le `bonus[PASSIF_KEY]` est une contribution implicite (poids 1, pas dans
+// `byChar`) utilisée pour valoriser les passifs Dofus qui ne sont pas dans
+// le bonus vector standard.
+
+/** Clé synthétique réservée pour les bonus implicites (passifs Dofus etc.).
+ *  Choisi négatif pour garantir aucune collision avec un charId DofusDB
+ *  (qui sont positifs). Voir `CandidateItem.passifBonus`. */
+export const PASSIF_BONUS_KEY = -1
 
 import { COMBAT_CAPS, type CharParam } from './params'
 import type { BonusVector } from './types'
@@ -79,6 +88,10 @@ export function scoreOf(
     }
     s += cp.weight * effective
   }
+  // Bonus implicites (passifs Dofus etc.) — somme directe, weight = 1. Indep
+  // du `byChar` : un passif vaut quelque chose même si l'utilisateur n'a pas
+  // configuré de poids sur les caracs natives.
+  s += bonus[PASSIF_BONUS_KEY] ?? 0
   return s
 }
 

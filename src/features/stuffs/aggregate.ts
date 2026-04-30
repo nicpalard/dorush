@@ -112,9 +112,13 @@ export function useStuffBonuses(stuff: Stuff | undefined): AggregatedBonuses {
         }
 
         // --- Bonus de panoplie ---
+        // DofusDB utilise `itemSetId = -1` (ou 0) pour signifier "pas de
+        // panoplie". On les écarte explicitement, sinon ces items sont
+        // comptés ensemble comme s'ils formaient un set "-1" géant et
+        // déclenchent à tort des bonus + cassent la formule `Pk`.
         const setCounts = new Map<number, number>()
         for (const item of items) {
-          if (item.itemSetId == null) continue
+          if (item.itemSetId == null || item.itemSetId <= 0) continue
           setCounts.set(item.itemSetId, (setCounts.get(item.itemSetId) ?? 0) + 1)
         }
 

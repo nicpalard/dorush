@@ -28,7 +28,23 @@ export interface CandidateItem {
   /** Criterion brut DofusDB (pas encore parsé). Évalué au moment du choix
    *  contre le contexte courant (level + stats cumulées + sets actifs). */
   criterion?: string
+  /** Bonus implicite "passif" non capté par le bonus vector. Représente la
+   *  valeur d'un effet non-stat (ex: passif Dofus). Sommé tel quel dans le
+   *  score (= équivalent d'un weight=1 sur N points de carac fictive).
+   *  Utilisé pour casser les égalités Dofus vs Trophée à effet stat égal. */
+  passifBonus?: number
 }
+
+/** TypeIds DofusDB du superType 13 ("Dofus / Trophée / Prysmaradite") :
+ *   - 23  = Dofus (a presque toujours un passif valorisable)
+ *   - 151 = Trophée (effet stat brut, pas de passif)
+ *   - 217 = Prysmaradite (effet conditionnel, type spécial) */
+const TYPE_DOFUS = 23
+/** Bonus implicite ajouté à un Dofus pour reconnaître la valeur de son
+ *  passif (qui n'est pas dans le bonus vector). Tuning empirique : assez
+ *  bas pour ne pas dominer les vraies différences de stats, assez haut pour
+ *  briser les égalités vs un trophée à effet stat équivalent. */
+const DOFUS_PASSIF_BONUS = 50
 
 export interface SetSnapshot {
   setId: number
@@ -51,7 +67,13 @@ export interface Snapshot {
   setNamesById: Record<number, string>
 }
 
-export async function buildSnapshot(params: OptimizeParams): Promise<Snapshot> {
+export async function buildSnapshot(
+  params: OptimizeParams,
+  /** Items à toujours conserver dans le pool (jamais élagués). Typiquement
+   *  les items des slots verrouillés — sans ça, un item lock sans carac
+   *  pertinente serait pruned et son bonus serait perdu côté solveur. */
+  pinnedItemIds: ReadonlySet<number> = new Set(),
+): Promise<Snapshot> {
   const [allItems, effectsRows, allSets, allChars] = await Promise.all([
     db.items.where('level').belowOrEqual(params.maxLevel).toArray(),
     db.effects.toArray(),
@@ -65,10 +87,22 @@ export async function buildSnapshot(params: OptimizeParams): Promise<Snapshot> {
   }
 
   // Index items par superType, en filtrant ce qui n'est pas équipable.
-  const itemsBySuperType = new Map<number, typeof allItems>()
-  for (const item of allItems) {
+  // Exception : les items pinnés (= items des slots locked) sont conservés
+  // même s'ils sont au-dessus de `maxLevel`, sinon le user verrait son item
+  // lock disparaître après run.
+  const pinnedItems = pinnedItemIds.size > 0
+    ? await db.items.where('id').anyOf([...pinnedItemIds]).toArray()
+    : []
+  const allItemsWithPinned = [
+    ...allItems,
+    ...pinnedItems.filter((p) => !allItems.some((a) => a.id === p.id)),
+  ]
+  const itemsBySuperType = new Map<number, typeof allItemsWithPinned>()
+  for (const item of allItemsWithPinned) {
     if (item.superTypeId == null) continue
-    if (isImpossibleItem(item)) continue
+    // Items pinnés : on garde même les items "impossible" (l'utilisateur a
+    // explicitement choisi de les verrouiller, on respecte ce choix).
+    if (!pinnedItemIds.has(item.id) && isImpossibleItem(item)) continue
     const list = itemsBySuperType.get(item.superTypeId)
     if (list) list.push(item)
     else itemsBySuperType.set(item.superTypeId, [item])
@@ -110,6 +144,7 @@ export async function buildSnapshot(params: OptimizeParams): Promise<Snapshot> {
         itemSetId: item.itemSetId,
         bonus,
         criterion: criterion?.trim() || undefined,
+        passifBonus: item.typeId === TYPE_DOFUS ? DOFUS_PASSIF_BONUS : 0,
       })
       if (item.itemSetId != null && item.itemSetId > 0) {
         itemCountBySet.set(item.itemSetId, (itemCountBySet.get(item.itemSetId) ?? 0) + 1)
@@ -128,11 +163,17 @@ export async function buildSnapshot(params: OptimizeParams): Promise<Snapshot> {
   // Élagage : on retire les items qui n'apportent RIEN — ni bonus sur une
   // carac demandée (poids/cible), ni appartenance à une panoplie potentielle.
   // Si l'utilisateur n'a aucune carac demandée (cas dégénéré), on saute le filtre.
+  // Exception : les items pinnés (slots locked) sont TOUJOURS gardés.
   if (relevantCharIds.size > 0) {
     for (const slotDef of SLOTS) {
       const cands = candidatesBySlot[slotDef.id]
       const kept: CandidateItem[] = []
       for (const c of cands) {
+        // 0. Item pinné (lock user) → toujours conservé.
+        if (pinnedItemIds.has(c.id)) {
+          kept.push(c)
+          continue
+        }
         // 1. Bonus sur au moins une carac demandée ?
         let hasRelevantBonus = false
         for (const k in c.bonus) {
@@ -146,7 +187,7 @@ export async function buildSnapshot(params: OptimizeParams): Promise<Snapshot> {
           continue
         }
         // 2. Appartient à une panoplie potentielle ?
-        if (c.itemSetId != null && setsWithPotential.has(c.itemSetId)) {
+        if (c.itemSetId != null && c.itemSetId > 0 && setsWithPotential.has(c.itemSetId)) {
           kept.push(c)
           continue
         }

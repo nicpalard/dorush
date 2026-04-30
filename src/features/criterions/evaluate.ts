@@ -1,22 +1,29 @@
-// Évaluation d'un criterion DofusDB contre l'état courant d'un stuff.
+// Évaluation d'un criterion DofusDB contre l'état courant d'un stuff +
+// profil joueur. Cf. memory `reference_dofusdb_criterions.md` pour la liste
+// exhaustive des préfixes vérifiée via l'endpoint /criterion.
 //
-// Préfixes évaluables (confirmés via l'endpoint DofusDB /criterion/...) :
+// Évaluables avec le state d'un STUFF SEUL :
 //   - PL (Niveau Joueur)        → stuff.targetLevel
 //   - CP (PA courants)          → PA total (baseline + items + altération)
 //   - CM (PM courants)          → PM total
-//   - CS (Capital Sagesse)      → Sagesse totale (base + parcho + items)
-//   - CI (Capital Intelligence) → Intel totale
-//   - CA (Capital Agilité)      → Agi totale
-//   - CC (Capital Chance)       → Chance totale
-//   - CV (Capital Vitalité)     → Vitalité totale (stat investie, PAS les PV)
-//   - Pk (Bonus de panoplies)   → nombre de sets dont le bonus est actif (≥ 2 items)
-//   - Pn (Emplacement)          → slot position X occupé ou non (via stuff.slots)
+//   - CS / Sd (Sagesse)         → Sagesse totale (base + parcho + items)
+//   - CI / CA / CC / CV         → Intel / Agi / Chance / Vita totales
+//   - Pk (Bonus de panoplies)   → somme (count - 1) sur les sets ≥ 2 items
+//   - Pn (Emplacement)          → superTypeId X occupé/vide (via stuff.slots)
 //
-// Tout le reste (PJ, Qa, BI, PX, Qo, Ps, OS, Sc, PS, PO, Qf, Pm, PG, Pa, Sd,
-// PZ, PE, SG, PK, CW, …) concerne des états de jeu (quêtes, succès, items
-// possédés, prismes, events…) qu'on ne peut pas inférer depuis un stuff seul
-// → `unknown`. Traité comme "OK par défaut" par le consommateur pour ne pas
-// passer tout le stuff en rouge à cause de conditions indécidables.
+// Évaluables avec un PROFIL JOUEUR (CharacterSettings) :
+//   - PG (Classe)        → breedId
+//   - PS (Sexe)          → sex
+//   - Ps (Alignement)    → alignmentSide
+//   - Pa (Niv. align.)   → alignmentLevel
+//   - PJ (Métier)        → jobLevels (id,niveau via args)
+//   - PE (Abonnement)    → subscribed
+//
+// Toujours `failed` : BI ("Objet non équipable" — flag interdit).
+//
+// Tout le reste (Qa/Qo/Qf, PO, CW, Pm, PZ/PK, HA, HS, An, SG, …) dépend
+// d'un état runtime non inférable d'un stuff → `unknown`. Le consommateur
+// décide quoi en faire (UI affiche en jaune ; solver mode strict exclut).
 
 import { parseCriterionTree, type CriterionAtom, type CriterionNode } from './parse'
 
@@ -40,12 +47,20 @@ export interface CriterionContext {
    */
   setCountsBySetId?: Record<number, number>
   /**
-   * Positions de slot occupées dans le stuff. Clé = position DofusDB
-   * (0=amulette, 1=arme, 2=anneau, 3=ceinture, 4=anneau2, 5=bottes,
-   * 6=chapeau, 7=cape, 8=familier, 9-14=dofus, 15=bouclier).
-   * Utilisé pour évaluer `Pn=X` / `Pn!X`.
+   * SuperTypes occupés dans le stuff (via `SLOT_POSITION` de slots.ts).
+   * Utilisé pour évaluer `Pn=X` / `Pn!X` où X est un superTypeId DofusDB.
    */
   occupiedPositions?: Set<number>
+
+  /** Profil joueur — facultatifs. Si undefined, les criterions associés
+   *  retournent `unknown` (politique d'évaluation décidée par le consommateur). */
+  breedId?: number
+  sex?: number          // 0=M, 1=F
+  alignmentSide?: number // 0=Neutre, 1=Bonta, 2=Brakmar, 3=Sufokia
+  alignmentLevel?: number
+  subscribed?: boolean
+  /** Niveau par job (clé = jobId DofusDB). */
+  jobLevels?: Record<number, number>
 }
 
 export type CriterionStatus = 'ok' | 'failed' | 'unknown'
@@ -90,6 +105,7 @@ function evalAtom(atom: CriterionAtom, ctx: CriterionContext): CriterionStatus {
   if (!Number.isFinite(target)) return 'unknown'
 
   switch (atom.prefix) {
+    // ── Stat-based (toujours évaluables sur un stuff) ──
     case 'PL':
       return compare(ctx.level, atom.operator, target) ? 'ok' : 'failed'
     case 'CP':
@@ -97,6 +113,7 @@ function evalAtom(atom: CriterionAtom, ctx: CriterionContext): CriterionStatus {
     case 'CM':
       return compare(ctx.pmTotal, atom.operator, target) ? 'ok' : 'failed'
     case 'CS':
+    case 'Sd': // alias "Sagesse"
       return compare(ctx.wisdom, atom.operator, target) ? 'ok' : 'failed'
     case 'CI':
       return compare(ctx.intelligence, atom.operator, target) ? 'ok' : 'failed'
@@ -110,16 +127,66 @@ function evalAtom(atom: CriterionAtom, ctx: CriterionContext): CriterionStatus {
       return evalActivePanoplies(atom.operator, target, ctx)
     case 'Pn':
       return evalSlotOccupied(atom.operator, target, ctx)
+
+    // ── Profil joueur (CharacterSettings) ──
+    case 'PG':
+      return ctx.breedId == null
+        ? 'unknown'
+        : compare(ctx.breedId, atom.operator, target) ? 'ok' : 'failed'
+    case 'PS':
+      return ctx.sex == null
+        ? 'unknown'
+        : compare(ctx.sex, atom.operator, target) ? 'ok' : 'failed'
+    case 'Ps':
+      return ctx.alignmentSide == null
+        ? 'unknown'
+        : compare(ctx.alignmentSide, atom.operator, target) ? 'ok' : 'failed'
+    case 'Pa':
+      return ctx.alignmentLevel == null
+        ? 'unknown'
+        : compare(ctx.alignmentLevel, atom.operator, target) ? 'ok' : 'failed'
+    case 'PE': {
+      if (ctx.subscribed == null) return 'unknown'
+      const v = ctx.subscribed ? 1 : 0
+      return compare(v, atom.operator, target) ? 'ok' : 'failed'
+    }
+    case 'PJ':
+      return evalJobLevel(atom, ctx)
+
+    // ── Toujours faux ──
+    case 'BI':
+      // "Objet non équipable" — flag dur côté DofusDB
+      return 'failed'
+
     default:
       return 'unknown'
   }
 }
 
 /**
- * `Pk{op}N` — Bonus de panoplies (nombre de sets avec bonus actif).
- * Un set a son bonus actif dès qu'au moins 2 items de ce set sont équipés.
+ * `PJ{op}<jobId>,<level>` — Métier de niveau X.
+ * Format observé : `PJ=2,30` = "Être Bûcheron de niveau 30 ou +".
+ * Si on ne sait pas le niveau du joueur dans ce métier → `unknown`.
+ */
+function evalJobLevel(atom: CriterionAtom, ctx: CriterionContext): CriterionStatus {
+  const jobId = Number(atom.value)
+  const targetLvl = Number(atom.args?.[0] ?? 0)
+  if (!Number.isFinite(jobId) || jobId <= 0) return 'unknown'
+  const playerLvl = ctx.jobLevels?.[jobId]
+  if (playerLvl == null) return 'unknown'
+  return compare(playerLvl, atom.operator, targetLvl) ? 'ok' : 'failed'
+}
+
+/**
+ * `Pk{op}N` — Bonus de panoplie : somme sur toutes les panoplies actives
+ * du nombre de bonus dégagés. Une panoplie de N items contribue (N - 1)
+ * bonus quand N ≥ 2 (chaque palier au-dessus de 1 = 1 bonus).
  *
- *   Pk<3 → OK si moins de 3 panoplies sont actives sur le stuff
+ *   2 items pano X         → 1 bonus
+ *   3 items pano X         → 2 bonus
+ *   2 items X + 2 items Y  → 1 + 1 = 2 bonus
+ *
+ *   Pk<3 → OK si la somme totale est strictement < 3
  */
 function evalActivePanoplies(
   op: string,
@@ -128,11 +195,11 @@ function evalActivePanoplies(
 ): CriterionStatus {
   const counts = ctx.setCountsBySetId
   if (!counts) return 'unknown'
-  let activeCount = 0
+  let bonusCount = 0
   for (const n of Object.values(counts)) {
-    if (n >= 2) activeCount += 1
+    if (n >= 2) bonusCount += n - 1
   }
-  return compare(activeCount, op, value) ? 'ok' : 'failed'
+  return compare(bonusCount, op, value) ? 'ok' : 'failed'
 }
 
 /**

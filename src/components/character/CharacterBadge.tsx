@@ -4,7 +4,16 @@ import { db } from '@/db/schema'
 import {
   setCharacterSettings,
   useCharacterSettings,
+  type AlignmentSide,
+  type CharacterSex,
 } from '@/features/character/settings'
+
+const ALIGNMENT_LABEL: Record<AlignmentSide, string> = {
+  0: 'Neutre',
+  1: 'Bontarien',
+  2: 'Brakmarien',
+  3: 'Sufokien',
+}
 
 /**
  * Badge cliquable dans le header avec popover de réglages :
@@ -47,6 +56,18 @@ export function CharacterBadge() {
   }
   const handleXpBonus = (xpBonus: number) => {
     void setCharacterSettings({ xpBonus })
+  }
+  const handleSex = (sex: CharacterSex | undefined) => {
+    void setCharacterSettings({ sex })
+  }
+  const handleAlignmentSide = (alignmentSide: AlignmentSide | undefined) => {
+    void setCharacterSettings({ alignmentSide })
+  }
+  const handleAlignmentLevel = (alignmentLevel: number | undefined) => {
+    void setCharacterSettings({ alignmentLevel })
+  }
+  const handleSubscribed = (subscribed: boolean) => {
+    void setCharacterSettings({ subscribed })
   }
 
   return (
@@ -116,6 +137,102 @@ export function CharacterBadge() {
             </div>
             <p className="mt-1 text-[10px] text-white/40 leading-snug">
               Almanax + bonus zone hebdo + abo. Le ×1.05 standard = 5.
+            </p>
+          </div>
+
+          <div className="border-t border-arcane-500/20 pt-3 space-y-3">
+            <div className="text-[10px] uppercase tracking-[0.2em] text-gold-400">
+              Profil joueur (criterions d'items)
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[9px] uppercase tracking-wider text-white/50 mb-1">
+                  Sexe
+                </label>
+                <select
+                  value={settings.sex ?? ''}
+                  onChange={(e) =>
+                    handleSex(
+                      e.target.value === ''
+                        ? undefined
+                        : (Number(e.target.value) as CharacterSex),
+                    )
+                  }
+                  className="w-full bg-ink-800 border border-arcane-500/40 rounded-sm px-2 py-1 text-xs text-white"
+                >
+                  <option value="">—</option>
+                  <option value="0">Masculin</option>
+                  <option value="1">Féminin</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[9px] uppercase tracking-wider text-white/50 mb-1">
+                  Abonné
+                </label>
+                <select
+                  value={
+                    settings.subscribed === undefined
+                      ? ''
+                      : settings.subscribed ? 'yes' : 'no'
+                  }
+                  onChange={(e) =>
+                    handleSubscribed(e.target.value === 'yes')
+                  }
+                  className="w-full bg-ink-800 border border-arcane-500/40 rounded-sm px-2 py-1 text-xs text-white"
+                >
+                  <option value="">—</option>
+                  <option value="yes">Oui</option>
+                  <option value="no">Non</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-[1fr_60px] gap-2">
+              <div>
+                <label className="block text-[9px] uppercase tracking-wider text-white/50 mb-1">
+                  Alignement
+                </label>
+                <select
+                  value={settings.alignmentSide ?? ''}
+                  onChange={(e) =>
+                    handleAlignmentSide(
+                      e.target.value === ''
+                        ? undefined
+                        : (Number(e.target.value) as AlignmentSide),
+                    )
+                  }
+                  className="w-full bg-ink-800 border border-arcane-500/40 rounded-sm px-2 py-1 text-xs text-white"
+                >
+                  <option value="">—</option>
+                  <option value="0">{ALIGNMENT_LABEL[0]}</option>
+                  <option value="1">{ALIGNMENT_LABEL[1]}</option>
+                  <option value="2">{ALIGNMENT_LABEL[2]}</option>
+                  <option value="3">{ALIGNMENT_LABEL[3]}</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[9px] uppercase tracking-wider text-white/50 mb-1">
+                  Niv.
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={settings.alignmentLevel ?? ''}
+                  onChange={(e) =>
+                    handleAlignmentLevel(
+                      e.target.value === '' ? undefined : Number(e.target.value),
+                    )
+                  }
+                  className="w-full bg-ink-800 border border-arcane-500/40 rounded-sm px-2 py-1 text-xs text-white"
+                />
+              </div>
+            </div>
+
+            <p className="text-[10px] text-white/50 leading-snug">
+              Le solveur d'auto-gen utilise ces infos pour valider les criterions
+              `PG`/`PS`/`Ps`/`Pa`/`PE` et exclure les items incompatibles.
             </p>
           </div>
 

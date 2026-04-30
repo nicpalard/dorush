@@ -27,6 +27,7 @@ import { DOFUS_SLOT_IDS, isDofusSlot, SLOTS, type StuffSlotId } from '@/features
 import {
   addBonusInto,
   checkConstraints,
+  PASSIF_BONUS_KEY,
   scoreOf,
   selectionScore,
   subBonusInto,
@@ -44,15 +45,9 @@ import type {
 /** Nombre d'alternatives conservées par slot pour le panneau d'inspection. */
 const TOP_K_ALTERNATIVES = 10
 
-/** Borne max de passes de hill climb — sécurité anti-boucle. En pratique le
- *  hill climb converge en 2-4 passes max parce qu'on n'accepte que les swaps
- *  strictement améliorant. */
-const HILL_CLIMB_MAX_PASSES = 20
-
-/** Largeur du beam : nombre de builds partiels conservés à chaque slot.
- *  K=1 = greedy pur. K=10 = beam search modéré (bon compromis). Plus haut
- *  = meilleur résultat mais quadratique sur le coût. */
-const BEAM_WIDTH = 10
+// `BEAM_WIDTH`, `MULTI_SWAP_TOP_K`, `HILL_CLIMB_MAX_PASSES` sont maintenant
+// configurables via `snapshot.params.search` (UI → AutoGenPanel). Voir
+// `DEFAULT_SEARCH` dans params.ts pour les valeurs de référence.
 
 interface SolverDeps {
   snapshot: Snapshot
@@ -137,12 +132,13 @@ export function runOptimize(deps: SolverDeps): SolverDone {
   // On itère jusqu'à convergence GLOBALE : tant qu'au moins un type de swap
   // a accepté, on relance depuis le début (1-swap, qui est plus rapide,
   // peut profiter des changements faits par 2-swap et 3-swap).
-  for (let outer = 0; outer < HILL_CLIMB_MAX_PASSES; outer++) {
+  const maxPasses = params.search.hillClimbMaxPasses
+  for (let outer = 0; outer < maxPasses; outer++) {
     if (isCancelled?.()) break
     let totalSwaps = 0
 
     // 1-swap jusqu'à convergence locale.
-    for (let pass = 0; pass < HILL_CLIMB_MAX_PASSES; pass++) {
+    for (let pass = 0; pass < maxPasses; pass++) {
       if (isCancelled?.()) break
       const swaps = hillClimbPass({
         snapshot, placed, cumBonus, setCounts, slotScores, isCancelled,
@@ -250,6 +246,38 @@ export function runOptimize(deps: SolverDeps): SolverDone {
     }
   }
 
+  // Re-valide TOUS les criterions contre l'état final. Indispensable parce
+  // que les checks incrémentaux ne voient pas les violations rétroactives :
+  // ajouter une 3e panoplie active peut violer le `Pk<3` d'un trophée placé
+  // au début (slot dofus), trophée qui passait quand on l'a posé.
+  const finalCritCtx = buildCriterionCtx(snapshot, cumBonus, setCounts)
+  const violations: string[] = []
+  // Slots verrouillés : criterion non re-vérifié (choix user explicite).
+  const lockedSetForFinal = new Set(params.lockedSlots)
+  for (const slotId of Object.keys(placed) as StuffSlotId[]) {
+    if (lockedSetForFinal.has(slotId)) continue
+    const itemId = placed[slotId]
+    if (typeof itemId !== 'number') continue
+    const cand = findCandidate(snapshot, slotId, itemId)
+    if (!cand?.criterion) continue
+    if (!isCriterionAccepted(cand.criterion, finalCritCtx, snapshot.params.strictCriterions)) {
+      violations.push(`${cand.name ?? `#${cand.id}`} (slot ${slotId})`)
+    }
+  }
+  if (violations.length > 0) {
+    return {
+      kind: 'done',
+      feasible: false,
+      reason: `Criterion(s) violé(s) sur le build final : ${violations.join(', ')}. Probablement un trophée Pk dont la condition est cassée par les panoplies actives.`,
+      bestSlots: placed,
+      bestScore: finalScore,
+      iteration: totalIteration,
+      elapsedMs: performance.now() - start,
+      cancelled: isCancelled?.() ?? false,
+      byslot: slotScores,
+    }
+  }
+
   return {
     kind: 'done',
     feasible: true,
@@ -342,7 +370,7 @@ function beamSearch(args: {
       else next.push(...expansions)
     }
     next.sort((a, b) => b.selectionScore - a.selectionScore)
-    beam = next.slice(0, BEAM_WIDTH)
+    beam = next.slice(0, snapshot.params.search.beamWidth)
     if (beam.length === 0) break
     args.onSlotExpanded?.(slotIdx, slot, beam[0])
   }
@@ -379,21 +407,25 @@ function expandPartialForSlot(
       if (typeof id === 'number') forbiddenDofusItemIds.add(id)
     }
   }
-  const ctx = buildCriterionCtx(snapshot, partial.cumBonus, partial.setCounts)
-
   const out: BeamPartial[] = []
   for (const c of candidates) {
     if (forbiddenSetId != null && c.itemSetId === forbiddenSetId) continue
     if (forbiddenDofusItemIds.has(c.id)) continue
-    if (c.criterion && evaluateCriterion(c.criterion, ctx) === 'failed') continue
 
     // Bias calculé AVANT apply (utilise countBefore = setCounts.get(setId) actuel).
     // On passe cumBonus pour que selectionScore puisse mesurer la valeur réelle
     // des tiers futurs (notamment leur contribution aux cibles).
     const bias = setPotentialBias(c.itemSetId, partial.setCounts, partial.cumBonus, snapshot)
 
-    // Apply temporaire pour mesurer.
+    // Apply puis re-valide TOUS les criterions placés (le nouveau ET les
+    // anciens) — un nouvel item peut activer une panoplie qui casse le
+    // criterion `Pk` d'un trophée déjà posé.
     applyItem(c, partial.cumBonus, partial.setCounts)
+    const tempPlaced = { ...partial.placed, [slot]: c.id }
+    if (!placedCriterionsValid(tempPlaced, snapshot, partial.cumBonus, partial.setCounts)) {
+      unapplyItem(c, partial.cumBonus, partial.setCounts)
+      continue
+    }
     const selAfter = currentSelectionScore(partial.cumBonus, partial.setCounts, snapshot)
     const dispAfter = currentScore(partial.cumBonus, partial.setCounts, snapshot)
     const marginal = dispAfter - partial.displayScore
@@ -459,14 +491,59 @@ function findCandidate(
   return snapshot.candidatesBySlot[slotId]?.find((c) => c.id === itemId)
 }
 
+/**
+ * Re-valide les criterions de TOUS les items placés contre le state courant
+ * (cumBonus + setCounts). Indispensable parce que les criterions `Pk` se
+ * cassent quand de nouveaux items activent une panoplie supplémentaire :
+ * un trophée placé tôt voit son `Pk<3` violé après l'ajout d'une 3e pano,
+ * mais sans cette re-vérification, le solveur ne s'en aperçoit pas.
+ *
+ * **Slots verrouillés exemptés** : l'utilisateur a explicitement choisi
+ * cet item, on respecte son choix même si le criterion ne passe pas (ex:
+ * preview d'un build cible où le user n'a pas encore les conditions).
+ *
+ * Coût : O(slots placés × criterion eval). La plupart des items n'ont
+ * pas de criterion, donc le filtre `if (!cand?.criterion)` saute vite.
+ */
+function placedCriterionsValid(
+  placed: SolutionSlots,
+  snapshot: Snapshot,
+  cumBonus: BonusVector,
+  setCounts: Map<number, number>,
+): boolean {
+  let ctx: ReturnType<typeof buildCriterionCtx> | null = null
+  const strict = snapshot.params.strictCriterions
+  const lockedSet = new Set(snapshot.params.lockedSlots)
+  for (const slotId of Object.keys(placed) as StuffSlotId[]) {
+    if (lockedSet.has(slotId)) continue // slot locked → choix user, on bypass
+    const itemId = placed[slotId]
+    if (typeof itemId !== 'number') continue
+    const cand = findCandidate(snapshot, slotId, itemId)
+    if (!cand?.criterion) continue
+    if (ctx == null) ctx = buildCriterionCtx(snapshot, cumBonus, setCounts)
+    if (!isCriterionAccepted(cand.criterion, ctx, strict)) return false
+  }
+  return true
+}
+
 /** Ajoute l'item au cumul (bonus + setCount). Mute. */
+/** True si l'item appartient à une vraie panoplie (DofusDB encode "pas de
+ *  panoplie" via `itemSetId = -1` ou `0`). */
+function hasRealSet(cand: CandidateItem): cand is CandidateItem & { itemSetId: number } {
+  return cand.itemSetId != null && cand.itemSetId > 0
+}
+
 function applyItem(
   cand: CandidateItem,
   cumBonus: BonusVector,
   setCounts: Map<number, number>,
 ): void {
   addBonusInto(cumBonus, cand.bonus)
-  if (cand.itemSetId != null) {
+  // Passif implicite (Dofus etc.) — accumulé dans la clé synthétique.
+  if (cand.passifBonus) {
+    cumBonus[PASSIF_BONUS_KEY] = (cumBonus[PASSIF_BONUS_KEY] ?? 0) + cand.passifBonus
+  }
+  if (hasRealSet(cand)) {
     setCounts.set(cand.itemSetId, (setCounts.get(cand.itemSetId) ?? 0) + 1)
   }
 }
@@ -478,7 +555,10 @@ function unapplyItem(
   setCounts: Map<number, number>,
 ): void {
   subBonusInto(cumBonus, cand.bonus)
-  if (cand.itemSetId != null) {
+  if (cand.passifBonus) {
+    cumBonus[PASSIF_BONUS_KEY] = (cumBonus[PASSIF_BONUS_KEY] ?? 0) - cand.passifBonus
+  }
+  if (hasRealSet(cand)) {
     const next = (setCounts.get(cand.itemSetId) ?? 0) - 1
     if (next <= 0) setCounts.delete(cand.itemSetId)
     else setCounts.set(cand.itemSetId, next)
@@ -587,7 +667,6 @@ function pickBestForSlot(
   //    + le bias panoplie). C'est sur ça qu'on trie.
   //  - displayMarginal = ce qu'on expose dans l'UI (popover alternatives,
   //    badge sur slot). Weights only, propre.
-  const ctx = buildCriterionCtx(snapshot, cumBonus, setCounts)
   const selBefore = currentSelectionScore(cumBonus, setCounts, snapshot)
   const dispBefore = currentScore(cumBonus, setCounts, snapshot)
   const scored: Array<{
@@ -598,9 +677,15 @@ function pickBestForSlot(
   for (const c of candidates) {
     if (forbiddenSetId != null && c.itemSetId === forbiddenSetId) continue
     if (forbiddenDofusItemIds.has(c.id)) continue
-    if (c.criterion && evaluateCriterion(c.criterion, ctx) === 'failed') continue
 
     applyItem(c, cumBonus, setCounts)
+    // Re-valide TOUS les criterions (nouveau + déjà placés) sur le state
+    // résultant — Pk d'un trophée placé tôt peut être cassé par l'ajout.
+    const tempPlaced = { ...placed, [slot]: c.id }
+    if (!placedCriterionsValid(tempPlaced, snapshot, cumBonus, setCounts)) {
+      unapplyItem(c, cumBonus, setCounts)
+      continue
+    }
     const selAfter = currentSelectionScore(cumBonus, setCounts, snapshot)
     const dispAfter = currentScore(cumBonus, setCounts, snapshot)
     unapplyItem(c, cumBonus, setCounts)
@@ -726,8 +811,6 @@ function hillClimbPass(args: {
  *
  * Coût : C(slots, N) × K^N. Pour N=3, slots=16, K=5 : 560 × 125 = 70k essais.
  */
-const MULTI_SWAP_TOP_K = 5
-
 function multiSwapPass(args: {
   snapshot: Snapshot
   placed: SolutionSlots
@@ -760,7 +843,7 @@ function multiSwapPass(args: {
       const sb = scoreOf(b.bonus, snapshot.params.byChar, snapshot.params.baseStats, snapshot.params.alterationEnabled)
       return sb - sa
     })
-    candidatesPool.set(slot, all.slice(0, MULTI_SWAP_TOP_K))
+    candidatesPool.set(slot, all.slice(0, snapshot.params.search.multiSwapTopK))
   }
 
   // Itère toutes les combinaisons de `swapSize` slots.
@@ -792,13 +875,12 @@ function multiSwapPass(args: {
       if (!isComboValid(combo, slotCombo, placed, snapshot)) return
       // Apply combo.
       for (const c of combo) applyItem(c, cumBonus, setCounts)
-      // Re-check criterions des nouveaux items contre le nouveau contexte.
-      let allOk = true
-      for (const c of combo) {
-        if (!c.criterion) continue
-        const ctx = buildCriterionCtx(snapshot, cumBonus, setCounts)
-        if (evaluateCriterion(c.criterion, ctx) === 'failed') { allOk = false; break }
-      }
+      // Re-check TOUS les criterions placés (les nouveaux items + ceux déjà
+      // posés ailleurs) — un swap peut activer une panoplie qui casse un
+      // trophée Pk d'un autre slot.
+      const tempPlaced: SolutionSlots = { ...placed }
+      for (let i = 0; i < combo.length; i++) tempPlaced[slotCombo[i]] = combo[i].id
+      const allOk = placedCriterionsValid(tempPlaced, snapshot, cumBonus, setCounts)
       if (allOk) {
         const sel = currentSelectionScore(cumBonus, setCounts, snapshot)
         if (sel > bestScore) {
@@ -932,7 +1014,8 @@ function isComboValid(
   return true
 }
 
-/** Contexte d'évaluation d'un criterion : level + totaux courants + sets. */
+/** Contexte d'évaluation d'un criterion : level + totaux courants + sets +
+ *  profil joueur (pour PG/PS/Ps/Pa/PE/PJ). */
 function buildCriterionCtx(
   snapshot: Snapshot,
   cumBonus: BonusVector,
@@ -940,6 +1023,7 @@ function buildCriterionCtx(
 ): Parameters<typeof evaluateCriterion>[1] {
   const { params } = snapshot
   const altBonus = params.alterationEnabled ? 1 : 0
+  const profile = params.playerProfile
   return {
     level: params.maxLevel,
     paTotal: basePaAtLevel(params.maxLevel) + altBonus + (cumBonus[1] ?? 0),
@@ -952,7 +1036,31 @@ function buildCriterionCtx(
     vitality: totalFor(11, cumBonus, params.baseStats, params.alterationEnabled),
     setCountsBySetId: Object.fromEntries(setCounts),
     occupiedPositions: undefined,
+    breedId:        profile?.breedId,
+    sex:            profile?.sex,
+    alignmentSide:  profile?.alignmentSide,
+    alignmentLevel: profile?.alignmentLevel,
+    subscribed:     profile?.subscribed,
+    jobLevels:      profile?.jobLevels,
   }
+}
+
+/**
+ * Helper : évalue un criterion en respectant le mode strict du snapshot.
+ * En mode strict, `unknown` est traité comme `failed` → le solveur exclut
+ * tout item dont on ne peut PAS prouver que le criterion passe.
+ */
+function isCriterionAccepted(
+  criterion: string | undefined,
+  ctx: Parameters<typeof evaluateCriterion>[1],
+  strict: boolean,
+): boolean {
+  if (!criterion) return true
+  const status = evaluateCriterion(criterion, ctx)
+  if (status === 'ok') return true
+  if (status === 'failed') return false
+  // 'unknown' : strict → exclu, lax → accepté
+  return !strict
 }
 
 /** Construit un message lisible pour un échec de hard constraint, avec

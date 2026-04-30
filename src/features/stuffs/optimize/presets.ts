@@ -49,16 +49,19 @@ function addWeight(
  *   - Puissance (25) = 1 × nb d'éléments (multiplicatif sur chaque carac)
  *   - Dommages génériques (16) = 5 × nb d'éléments
  *   - Dmg% axe = 3
- *   - CC% (18) = 2
- *   - Dmg crit flat (86) = 3
+ *
+ * Crits (CC% + Dmg crit flat) : NON inclus par défaut. Sans CC% élevé, le
+ * Dmg crit flat ne contribue presque rien à l'espérance de dégâts. On les
+ * active ensemble via `crit: true` — c'est volontairement couplé pour que
+ * l'utilisateur choisisse explicitement "build crit ou pas".
  */
 export function buildDamageByChar(opts: {
   elements: DamageElement[]
   axis: DamageAxis
-  /** Poids du CC%. Default 2. */
-  critWeight?: number
-  /** Inclure le dmg crit flat. Default true. */
-  includeCritical?: boolean
+  /** Build orienté crit : ajoute du poids sur CC% (18) ET Dmg crit flat (86)
+   *  ensemble. Un build crit veut maximiser la proba ET l'amplitude — l'un
+   *  sans l'autre est inutile. Default `false`. */
+  crit?: boolean
 }): Record<number, CharParam> {
   const out: Record<number, CharParam> = {}
   const elts = opts.elements.length > 0 ? opts.elements : ['earth' as const]
@@ -71,9 +74,20 @@ export function buildDamageByChar(opts: {
   addWeight(out, 16, 5 * elts.length)     // Dommages génériques
   const ax = AXIS_CHAR[opts.axis]
   if (ax != null) addWeight(out, ax, 3)
-  addWeight(out, 18, opts.critWeight ?? 2) // CC%
-  if (opts.includeCritical !== false) {
-    addWeight(out, 86, 3)                  // Dmg crit flat
+  if (opts.crit) {
+    // Le `dmgCrit` (charId 86) ne contribue qu'aux coups critiques :
+    //   E[dmg crit contribution] = critP × dmgCrit
+    // Donc maximiser CC% (charId 18) est aussi important que maximiser le
+    // dmgCrit lui-même — les deux sont multiplicativement liés. Notre
+    // scoring est linéaire, on ne peut pas capter la multiplication ; on
+    // compense en mettant un poids très élevé sur CC% (≥ celui du dmgCrit)
+    // pour que l'algo pousse fort dans cette direction.
+    //
+    // Note tuning : un item donne typiquement +1-5% CC vs +10-30 dmgCrit
+    // → CC% est numériquement plus rare, donc mérite un poids plus élevé
+    // pour rester compétitif vs dmgCrit dans le score linéaire.
+    addWeight(out, 18, 15 + 5 * elts.length)    // CC%
+    addWeight(out, 86, 5 + 5 * elts.length)     // Dmg crit flat
   }
   return out
 }

@@ -18,6 +18,8 @@ const navItems: NavItem[] = [
   { to: '/dungeons', label: 'Donjons', icon: 'dungeons' },
   { to: '/items', label: 'Items', icon: 'items' },
   { to: '/stuffs', label: 'Stuffs', icon: 'stuffs' },
+  { to: '/xp-explorer', label: 'Farm XP', icon: 'challenges' },
+  { to: '/spell-explorer', label: 'Sorts', icon: 'havenbags' },
   { to: '/classes', label: 'Classes', icon: 'breeds' },
   { to: '/achievements', label: 'Succès', icon: 'achievements' },
   { to: '/sync', label: 'Sync', icon: 'tools' },

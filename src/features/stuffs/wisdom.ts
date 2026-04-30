@@ -34,10 +34,11 @@ export function computeStuffWisdom(
     accumulateEffects(itemsByCharId, rawEffects, effectsById)
   }
 
-  // Panoplies actives.
+  // Panoplies actives. DofusDB encode "pas de panoplie" via `itemSetId = -1`
+  // (ou 0) — on les filtre, sinon ces items sont aggrégés en une fausse pano.
   const setCounts = new Map<number, number>()
   for (const item of items) {
-    if (item.itemSetId == null) continue
+    if (item.itemSetId == null || item.itemSetId <= 0) continue
     setCounts.set(item.itemSetId, (setCounts.get(item.itemSetId) ?? 0) + 1)
   }
   for (const [setId, count] of setCounts) {
